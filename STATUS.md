@@ -440,3 +440,10 @@ Honest limits:
 - Qt Multimedia is now a build dependency (CMake falls back to WAV + ffmpeg-CLI decoding and silent playback if it is missing; CI installs it).
 - Video export with audio muxing (Phase 11) is not done yet: use the mixdown WAV with ffmpeg.
 
+## Renamed: MyndCraft -> MyndFrame
+- Executable `myndframe`, window title/About/dialogs, crash-log name, CI artifact names (`MyndFrame-windows-x64-portable`, `MyndFrame-macos`), README.
+- **Project files are unchanged**: still `.studio`, and the internal format id stays `myndcraft-studio`, so every existing project opens. (Changing the id would break them.)
+- **Preferences carry over**: on first start the settings stored under the old name (layouts, GPU switches, onion skin, scrub...) are copied into the new store, but only if the new one is still empty (tested with temp files, `test_projectio`). Leftover crash-recovery autosaves are copied from the old data folder too. The copy of the autosave folder and the use of the real native settings store were not run against a real old install; only the pure copy function is tested.
+- The old `~/.myndcraft` fallback folder name (used only when the OS gives no app-data path) is now `~/.myndframe`.
+- Not done: app icon / branding, installer metadata, trademark clearance (only quick web searches were made; see chat).
+

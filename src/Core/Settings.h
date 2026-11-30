@@ -1,4 +1,5 @@
 #pragma once
+#include <QSettings>
 #include <QRect>
 #include <QByteArray>
 #include <QString>
@@ -12,6 +13,11 @@ bool gpuEffects();                   // experimental: run layer effects through 
 void setGpuEffects(bool on);
 bool gpu3D();                        // experimental: draw 3D scenes in the previews with OpenGL (exports always use the CPU renderer)
 void setGpu3D(bool on);
+// Copies every key of `from` into `to` unless `to` already has settings of its own (used once after the MyndCraft -> MyndFrame rename
+// so preferences, workspace layouts and onion-skin settings carry over). Returns the number of keys copied.
+int migrateSettings(QSettings& from, QSettings& to);
+// Called once at startup: migrates the MyndCraft preferences and moves leftover autosaves from the old data folder.
+void migrateLegacyAppData();
 bool audioScrub();                   // play a short snippet of the sound while dragging the playhead (on by default)
 void setAudioScrub(bool on);
 int autosaveIntervalSeconds();

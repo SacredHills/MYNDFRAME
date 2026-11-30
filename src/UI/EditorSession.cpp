@@ -41,7 +41,7 @@ EditorSession::EditorSession(QObject* parent) : QObject(parent) {
     m_playback = new Playback(this);
     m_audio = new AudioEngine(m_playback, this);
     {   // onion skin preferences persist between runs
-        QSettings st(QSettings::NativeFormat, QSettings::UserScope, "MyndCraft", "MyndCraft");
+        QSettings st(QSettings::NativeFormat, QSettings::UserScope, "MyndFrame", "MyndFrame");
         m_onion.enabled = st.value("onion/enabled", false).toBool();
         m_onion.before = qBound(0, st.value("onion/before", 2).toInt(), 10);
         m_onion.after = qBound(0, st.value("onion/after", 1).toInt(), 10);
@@ -224,7 +224,7 @@ void EditorSession::applyTextStyle(const TextContent& style) {
 void EditorSession::setOnion(const Compositor::OnionSkin& o) {
     m_onion = o;
     m_onion.activeLayer = {};
-    QSettings st(QSettings::NativeFormat, QSettings::UserScope, "MyndCraft", "MyndCraft");
+    QSettings st(QSettings::NativeFormat, QSettings::UserScope, "MyndFrame", "MyndFrame");
     st.setValue("onion/enabled", o.enabled);
     st.setValue("onion/before", o.before);
     st.setValue("onion/after", o.after);

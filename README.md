@@ -1,4 +1,4 @@
-# MyndCraft
+# MyndFrame
 
 A cross-platform desktop application for drawing, illustration, 2D animation, motion graphics,
 compositing and 3D scene assembly — built around **one project / composition / timeline /
@@ -26,8 +26,8 @@ sudo apt install build-essential cmake ninja-build qt6-base-dev libzip-dev libgl
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
 QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure   # headless tests
-./build/myndcraft                                                      # run
-./build/myndcraft --screenshot out.png                                 # render the window and exit
+./build/myndframe                                                      # run
+./build/myndframe --screenshot out.png                                 # render the window and exit
 ```
 
 Only Linux (Ubuntu 24.04, GCC 13, Qt 6.4.2) has been built and tested so far. See `STATUS.md`.

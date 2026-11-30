@@ -2,12 +2,15 @@
 
 #include <QDir>
 #include <QSettings>
+#include <QCoreApplication>
+#include <QFile>
+#include <QFileInfo>
 #include <QStandardPaths>
 
 namespace mynd::settings {
 
 static QSettings& s() {
-    static QSettings inst(QSettings::NativeFormat, QSettings::UserScope, "MyndCraft", "MyndCraft");
+    static QSettings inst(QSettings::NativeFormat, QSettings::UserScope, "MyndFrame", "MyndFrame");
     return inst;
 }
 
@@ -17,6 +20,33 @@ bool gpuEffects() { return s().value("render/gpuEffects", false).toBool(); }
 void setGpuEffects(bool on) { s().setValue("render/gpuEffects", on); }
 bool gpu3D() { return s().value("render/gpu3d", false).toBool(); }
 void setGpu3D(bool on) { s().setValue("render/gpu3d", on); }
+int migrateSettings(QSettings& from, QSettings& to) {
+    if (!to.allKeys().isEmpty()) return 0;
+    int n = 0;
+    for (const QString& k : from.allKeys()) { to.setValue(k, from.value(k)); ++n; }
+    to.sync();
+    return n;
+}
+
+void migrateLegacyAppData() {
+    QSettings old(QSettings::NativeFormat, QSettings::UserScope, "MyndCraft", "MyndCraft");
+    migrateSettings(old, s());
+    // Autosaves written by the old build live under the old application name; bring them along so crash recovery still finds them.
+    const QString newBase = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    const QString oldApp = QCoreApplication::applicationName(), oldOrg = QCoreApplication::organizationName();
+    QCoreApplication::setApplicationName("MyndCraft"); QCoreApplication::setOrganizationName("MyndCraft");
+    const QString oldBase = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QCoreApplication::setApplicationName(oldApp); QCoreApplication::setOrganizationName(oldOrg);
+    if (oldBase.isEmpty() || newBase.isEmpty() || oldBase == newBase) return;
+    const QDir src(oldBase + "/autosave");
+    if (!src.exists()) return;
+    QDir dst(newBase + "/autosave");
+    dst.mkpath(".");
+    for (const QFileInfo& fi : src.entryInfoList(QDir::Files)) {
+        if (!dst.exists(fi.fileName())) QFile::copy(fi.absoluteFilePath(), dst.filePath(fi.fileName()));
+    }
+}
+
 bool audioScrub() { return s().value("audio/scrub", true).toBool(); }
 void setAudioScrub(bool on) { s().setValue("audio/scrub", on); }
 int autosaveIntervalSeconds() { return qBound(10, s().value("autosave/interval", 120).toInt(), 3600); }
@@ -54,7 +84,7 @@ void setLastWorkspace(const QString& n) { s().setValue("window/workspace", n); s
 
 QString autosaveDir() {
     QString base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    if (base.isEmpty()) base = QDir::homePath() + "/.myndcraft";
+    if (base.isEmpty()) base = QDir::homePath() + "/.myndframe";
     QDir d(base + "/autosave");
     d.mkpath(".");
     return d.absolutePath();

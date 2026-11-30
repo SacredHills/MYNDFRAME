@@ -168,6 +168,23 @@ private slots:
         d->root()->children.push_back(d->root()->children[0]);  // same layer twice
         QVERIFY(!ProjectIO::validate(*d).isEmpty());
     }
+    void settingsMigrateFromTheOldAppNameOnlyIntoAnEmptyStore() {
+        QTemporaryDir d; QVERIFY(d.isValid());
+        QSettings oldS(d.filePath("old.ini"), QSettings::IniFormat);
+        oldS.setValue("gpu/effects", true); oldS.setValue("onion/before", 4); oldS.setValue("presetLayouts/Drawing", QByteArray("xyz"));
+        QSettings fresh(d.filePath("new.ini"), QSettings::IniFormat);
+        QCOMPARE(settings::migrateSettings(oldS, fresh), 3);
+        QCOMPARE(fresh.value("onion/before").toInt(), 4);
+        QCOMPARE(fresh.value("presetLayouts/Drawing").toByteArray(), QByteArray("xyz"));
+        QVERIFY(fresh.value("gpu/effects").toBool());
+        // a store that already has the user's new settings is never overwritten
+        QSettings used(d.filePath("used.ini"), QSettings::IniFormat);
+        used.setValue("onion/before", 1);
+        QCOMPARE(settings::migrateSettings(oldS, used), 0);
+        QCOMPARE(used.value("onion/before").toInt(), 1);
+        QVERIFY(!used.contains("gpu/effects"));
+    }
+
     void autosaveWritesRecoverableCopyAndCleansUp() {
         QDir(settings::autosaveDir()).removeRecursively();
         auto d = sampleDoc();

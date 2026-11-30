@@ -54,7 +54,7 @@
 namespace mynd {
 
 namespace {
-const char* kFilter = "MyndCraft Project (*.studio)";
+const char* kFilter = "MyndFrame Project (*.studio)";
 }
 
 MainWindow::MainWindow() {
@@ -313,7 +313,7 @@ void MainWindow::offerRecovery() {
     const auto entries = Autosaver::findRecoverable();
     for (const RecoveryEntry& e : entries) {
         const auto r = QMessageBox::question(this, tr("Recover unsaved work"),
-            tr("MyndCraft found an autosaved project from %1%2.\nRecover it?")
+            tr("MyndFrame found an autosaved project from %1%2.\nRecover it?")
                 .arg(e.when.toString(Qt::TextDate), e.originalPath.isEmpty() ? QString() : tr(" (originally %1)").arg(e.originalPath)));
         if (r == QMessageBox::Yes) {
             LoadResult lr = ProjectIO::load(e.autosavePath);
@@ -823,7 +823,7 @@ void MainWindow::buildMenus() {
     rebuildWorkspaceMenu();
 
     QMenu* help = menuBar()->addMenu(tr("&Help"));
-    auto* about = help->addAction(tr("&About MyndCraft"));
+    auto* about = help->addAction(tr("&About MyndFrame"));
     connect(about, &QAction::triggered, this, &MainWindow::actAbout);
 }
 
@@ -896,7 +896,7 @@ void MainWindow::showLayerContextMenu(const QPoint& pos) {
 
 void MainWindow::updateTitle() {
     const QString name = m_doc && !m_doc->filePath().isEmpty() ? QFileInfo(m_doc->filePath()).fileName() : tr("Untitled");
-    setWindowTitle(QString("%1[*] — MyndCraft").arg(name));
+    setWindowTitle(QString("%1[*] — MyndFrame").arg(name));
     setWindowModified(m_doc && m_doc->isModified());
 }
 
@@ -1117,8 +1117,8 @@ void MainWindow::applyGpuSetting() {
 }
 
 void MainWindow::actAbout() {
-    QMessageBox::about(this, tr("About MyndCraft"),
-        tr("<b>MyndCraft %1</b><br>Phase 1: drawing, vector, layers, project files.<br>"
+    QMessageBox::about(this, tr("About MyndFrame"),
+        tr("<b>MyndFrame %1</b><br>Phase 1: drawing, vector, layers, project files.<br>"
            "Built with Qt %2.").arg(QApplication::applicationVersion(), qVersion()));
 }
 

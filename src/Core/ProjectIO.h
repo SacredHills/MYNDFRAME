@@ -8,6 +8,8 @@
 namespace mynd {
 
 constexpr int kProjectFormatVersion = 6;
+// Internal identifier of the project file format. It is written into every project and checked on load, so it keeps the name the
+// app had when the format was created (MyndCraft); renaming it would make every existing .studio file unreadable.
 constexpr const char* kProjectFormatName = "myndcraft-studio";
 
 struct LoadResult {

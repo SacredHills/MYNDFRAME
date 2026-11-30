@@ -15,9 +15,9 @@ static LONG WINAPI crashReport(EXCEPTION_POINTERS* ep) {
     char path[MAX_PATH];
     GetModuleFileNameA(nullptr, path, MAX_PATH);
     std::string p(path);
-    p = p.substr(0, p.find_last_of("\\/") + 1) + "myndcraft-crash.txt";
+    p = p.substr(0, p.find_last_of("\\/") + 1) + "myndframe-crash.txt";
     if (FILE* f = std::fopen(p.c_str(), "w")) {
-        std::fprintf(f, "MyndCraft crash\ncode=0x%08lX address=%p\n", ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress);
+        std::fprintf(f, "MyndFrame crash\ncode=0x%08lX address=%p\n", ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress);
         void* frames[48];
         const USHORT n = CaptureStackBackTrace(0, 48, frames, nullptr);
         for (USHORT i = 0; i < n; ++i) {
@@ -60,13 +60,14 @@ int main(int argc, char** argv) {
     SetUnhandledExceptionFilter(crashReport);
 #endif
     QApplication app(argc, argv);
-    app.setApplicationName("MyndCraft");
-    app.setOrganizationName("MyndCraft");
+    app.setApplicationName("MyndFrame");
+    app.setOrganizationName("MyndFrame");
     app.setApplicationVersion("0.1.0");
+    mynd::settings::migrateLegacyAppData();      // carry over what the app stored while it was called MyndCraft
     applyDarkTheme(app);
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("MyndCraft — 2D animation, motion graphics and 3D compositing");
+    parser.setApplicationDescription("MyndFrame — 2D animation, motion graphics and 3D compositing");
     parser.addHelpOption();
     parser.addVersionOption();
     parser.addPositionalArgument("file", "Project (.studio) to open.");

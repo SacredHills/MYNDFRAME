@@ -78,7 +78,7 @@ SymbolActions::SymbolActions(EditorSession* s, QWidget* dialogParent) : QObject(
     connect(exportSymbolAction, &QAction::triggered, this, [this] {
         const SymbolDef* d = m_s->doc() ? m_s->doc()->findSymbol(targetSymbol()) : nullptr;
         if (!d) return;
-        const QString path = QFileDialog::getSaveFileName(m_parent, tr("Export Symbol"), d->name + ".studio", tr("MyndCraft projects (*.studio)"));
+        const QString path = QFileDialog::getSaveFileName(m_parent, tr("Export Symbol"), d->name + ".studio", tr("MyndFrame projects (*.studio)"));
         if (path.isEmpty()) return;
         QString err;
         if (!exportTarget(path, &err)) QMessageBox::warning(m_parent, tr("Export Symbol"), err);
@@ -86,7 +86,7 @@ SymbolActions::SymbolActions(EditorSession* s, QWidget* dialogParent) : QObject(
     });
     importSymbolsAction = mk(tr("Import Symbols from Project…"));
     connect(importSymbolsAction, &QAction::triggered, this, [this] {
-        const QString path = QFileDialog::getOpenFileName(m_parent, tr("Import Symbols"), QString(), tr("MyndCraft projects (*.studio)"));
+        const QString path = QFileDialog::getOpenFileName(m_parent, tr("Import Symbols"), QString(), tr("MyndFrame projects (*.studio)"));
         if (path.isEmpty()) return;
         QString err;
         const QVector<QUuid> ids = importFrom(path, &err);

@@ -195,7 +195,7 @@ private slots:
         Layer* l = d->findLayer(id);
         setValueAt(l->tracks, "audio.volume", 0, PropValue::of(50), true);
         setValueAt(l->tracks, "audio.volume", 24, PropValue::of(150), true);
-        const QString path = dir.filePath("a.myndcraft");
+        const QString path = dir.filePath("a.studio");
         QString err;
         QVERIFY2(ProjectIO::save(*d, path, &err), qPrintable(err));
         LoadResult lr = ProjectIO::load(path);

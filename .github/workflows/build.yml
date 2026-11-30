@@ -58,25 +58,25 @@ jobs:
       - name: Package portable build
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist/MyndCraft | Out-Null
-          Copy-Item build/myndcraft.exe dist/MyndCraft/
-          Copy-Item (Get-ChildItem -Recurse build -Filter 'qtadvanceddocking*.dll' | Select-Object -First 1).FullName dist/MyndCraft/
-          New-Item -ItemType Directory -Force dist/MyndCraft/licenses | Out-Null
-          Copy-Item build/_deps/qtads-src/LICENSE dist/MyndCraft/licenses/QtAdvancedDockingSystem-LICENSE.txt
-          Copy-Item build/_deps/qtads-src/gnu-lgpl-v2.1.md dist/MyndCraft/licenses/LGPL-2.1.md
-          Copy-Item "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin/*.dll" dist/MyndCraft/
-          windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw dist/MyndCraft/myndcraft.exe
+          New-Item -ItemType Directory -Force dist/MyndFrame | Out-Null
+          Copy-Item build/myndframe.exe dist/MyndFrame/
+          Copy-Item (Get-ChildItem -Recurse build -Filter 'qtadvanceddocking*.dll' | Select-Object -First 1).FullName dist/MyndFrame/
+          New-Item -ItemType Directory -Force dist/MyndFrame/licenses | Out-Null
+          Copy-Item build/_deps/qtads-src/LICENSE dist/MyndFrame/licenses/QtAdvancedDockingSystem-LICENSE.txt
+          Copy-Item build/_deps/qtads-src/gnu-lgpl-v2.1.md dist/MyndFrame/licenses/LGPL-2.1.md
+          Copy-Item "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin/*.dll" dist/MyndFrame/
+          windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw dist/MyndFrame/myndframe.exe
       - name: Smoke-test the packaged exe (renders its own window to a PNG)
         shell: pwsh
         run: |
           $env:QT_QPA_PLATFORM = "offscreen"
-          $p = Start-Process -FilePath dist/MyndCraft/myndcraft.exe -ArgumentList "--screenshot","smoke.png" -PassThru -Wait
+          $p = Start-Process -FilePath dist/MyndFrame/myndframe.exe -ArgumentList "--screenshot","smoke.png" -PassThru -Wait
           if ($p.ExitCode -ne 0 -or -not (Test-Path smoke.png)) { throw "packaged app failed to start (exit $($p.ExitCode))" }
           Copy-Item smoke.png dist/
       - uses: actions/upload-artifact@v4
         with:
-          name: MyndCraft-windows-x64-portable
-          path: dist/MyndCraft
+          name: MyndFrame-windows-x64-portable
+          path: dist/MyndFrame
       - uses: actions/upload-artifact@v4
         with:
           name: windows-smoke-screenshot
@@ -93,9 +93,9 @@ jobs:
       - name: Bundle
         run: |
           ADS_LIB="$(find build -name 'libqtadvanceddocking-qt6*.dylib' | head -1)"
-          "$(brew --prefix qt)/bin/macdeployqt" build/myndcraft.app -libpath="$(dirname "$ADS_LIB")"
-          ditto -c -k --keepParent build/myndcraft.app MyndCraft-macos.zip
+          "$(brew --prefix qt)/bin/macdeployqt" build/myndframe.app -libpath="$(dirname "$ADS_LIB")"
+          ditto -c -k --keepParent build/myndframe.app MyndFrame-macos.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: MyndCraft-macos
-          path: MyndCraft-macos.zip
+          name: MyndFrame-macos
+          path: MyndFrame-macos.zip

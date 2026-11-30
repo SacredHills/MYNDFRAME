@@ -123,7 +123,7 @@ bool buildEntries(const Document& doc, std::vector<SnapEntry>& entries, QString*
     QJsonObject manifest;
     manifest["format"] = kProjectFormatName;
     manifest["version"] = kProjectFormatVersion;
-    manifest["app"] = QString("MyndCraft %1").arg(QCoreApplication::applicationVersion());
+    manifest["app"] = QString("MyndFrame %1").arg(QCoreApplication::applicationVersion());
     manifest["docId"] = doc.docId().toString(QUuid::WithoutBraces);
     manifest["composition"] = "composition.json";
 
@@ -464,21 +464,21 @@ LoadResult ProjectIO::load(const QString& path) {
     const QByteArray p = QFile::encodeName(path);
     if (!QFileInfo::exists(path)) { r.error = "File not found: " + path; return r; }
     zip_t* z = zip_open(p.constData(), ZIP_RDONLY, &zerr);
-    if (!z) { r.error = "Not a valid MyndCraft project (cannot open archive)."; return r; }
+    if (!z) { r.error = "Not a valid MyndFrame project (cannot open archive)."; return r; }
     struct Closer { zip_t* z; ~Closer() { zip_discard(z); } } closer{z};
 
     bool found = false;
     QByteArray mdata = readEntry(z, "manifest.json", &found, 1 << 20);
-    if (!found) { r.error = "Project manifest is missing; the file is corrupt or not a MyndCraft project."; return r; }
+    if (!found) { r.error = "Project manifest is missing; the file is corrupt or not a MyndFrame project."; return r; }
     QJsonParseError pe;
     QJsonObject manifest = QJsonDocument::fromJson(mdata, &pe).object();
     if (pe.error != QJsonParseError::NoError || manifest["format"].toString() != kProjectFormatName) {
-        r.error = "File is not a MyndCraft project.";
+        r.error = "File is not a MyndFrame project.";
         return r;
     }
     const int version = manifest["version"].toInt(0);
     if (version > kProjectFormatVersion) {
-        r.error = QString("This project was saved by a newer version of MyndCraft (format %1; this build reads up to %2).")
+        r.error = QString("This project was saved by a newer version of MyndFrame (format %1; this build reads up to %2).")
                       .arg(version).arg(kProjectFormatVersion);
         return r;
     }
