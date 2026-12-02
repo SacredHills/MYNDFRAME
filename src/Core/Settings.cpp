@@ -47,6 +47,8 @@ void migrateLegacyAppData() {
     }
 }
 
+QString ffmpegPath() { return s().value("export/ffmpegPath").toString(); }
+void setFfmpegPath(const QString& p) { s().setValue("export/ffmpegPath", p); }
 bool audioScrub() { return s().value("audio/scrub", true).toBool(); }
 void setAudioScrub(bool on) { s().setValue("audio/scrub", on); }
 int autosaveIntervalSeconds() { return qBound(10, s().value("autosave/interval", 120).toInt(), 3600); }

@@ -18,6 +18,8 @@ void setGpu3D(bool on);
 int migrateSettings(QSettings& from, QSettings& to);
 // Called once at startup: migrates the MyndCraft preferences and moves leftover autosaves from the old data folder.
 void migrateLegacyAppData();
+QString ffmpegPath();                // file or folder chosen in Preferences ('' = look next to the app and on PATH)
+void setFfmpegPath(const QString& p);
 bool audioScrub();                   // play a short snippet of the sound while dragging the playhead (on by default)
 void setAudioScrub(bool on);
 int autosaveIntervalSeconds();

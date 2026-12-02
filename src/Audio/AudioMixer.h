@@ -29,5 +29,7 @@ bool hasAudio(const Layer& root);
 void mixAudio(const AudioScene& scene, qint64 startSample, int frames, float* out);
 // Renders the whole composition (0 .. duration) to interleaved stereo floats.
 std::vector<float> renderAudioMix(const AudioScene& scene);
+// Same for composition frames firstFrame..lastFrame inclusive (what a video export of that range carries).
+std::vector<float> renderAudioRange(const AudioScene& scene, int firstFrame, int lastFrame);
 
 }  // namespace mynd

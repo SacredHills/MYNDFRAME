@@ -46,6 +46,8 @@ add_library(myndcore STATIC
   src/Core/ProjectIO.cpp
   src/Core/Autosave.cpp
   src/Core/Exporter.cpp
+  src/Core/Ffmpeg.cpp
+  src/Core/VideoExport.cpp
   src/Scene/VectorShape.cpp
   src/Scene/TextContent.cpp
   src/Scene/Animation.cpp
@@ -154,5 +156,6 @@ myndframe_test(test_ui_workflow)
 myndframe_test(test_ui_animation)
 myndframe_test(test_ui_keyframes)
 myndframe_test(test_audio)
+myndframe_test(test_video)
 myndframe_test(test_ui_audio)
 myndframe_test(test_ui_3d)

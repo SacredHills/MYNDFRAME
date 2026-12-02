@@ -72,4 +72,15 @@ std::vector<float> renderAudioMix(const AudioScene& scene) {
     return out;
 }
 
+std::vector<float> renderAudioRange(const AudioScene& scene, int firstFrame, int lastFrame) {
+    const double fps = scene.fps.den > 0 ? double(scene.fps.num) / scene.fps.den : 24.0;
+    if (lastFrame < firstFrame) return {};
+    const qint64 a = qint64(std::llround(double(firstFrame) / fps * kAudioRate));
+    const qint64 b = qint64(std::llround(double(lastFrame + 1) / fps * kAudioRate));
+    std::vector<float> out(size_t(b - a) * 2);
+    constexpr int kChunk = 4096;
+    for (qint64 s = a; s < b; s += kChunk) mixAudio(scene, s, int(std::min<qint64>(kChunk, b - s)), out.data() + (s - a) * 2);
+    return out;
+}
+
 }  // namespace mynd

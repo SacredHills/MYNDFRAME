@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build qt6-base-dev qt6-base-private-dev libzip-dev libgl1-mesa-dev libxkbcommon-dev libqt6opengl6-dev xvfb libgl1-mesa-dri qt6-multimedia-dev
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build qt6-base-dev qt6-base-private-dev libzip-dev libgl1-mesa-dev libxkbcommon-dev libqt6opengl6-dev xvfb libgl1-mesa-dri qt6-multimedia-dev ffmpeg
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
       - run: cmake --build build
       - run: QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure

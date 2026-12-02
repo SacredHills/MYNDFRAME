@@ -117,7 +117,7 @@ Known limitations (Phase 2):
 - Drawings are **raster only**; there are no vector drawings inside animation layers yet.
 - Playback composites on the CPU every frame. At 1920×1080 with many layers it may not reach the frame rate; frames
   are then skipped (counted in `Playback::skippedFrames`) — it does not slow the clock. No frame cache yet.
-- No video export (see Export below), no drag-and-drop of exposures,
+- No drag-and-drop of exposures,
   no cross-layer ripple edits, no lip-sync/camera/peg features.
 - Onion skin applies to animation layers only.
 - Changing the frame rate keeps frame numbers (it retimes the animation; it does not resample).
@@ -130,7 +130,7 @@ Known limitations (Phase 2):
   optional 1-bit transparency, frame delays rounded with carried error so total length is exact) or a **PNG sequence**
   (`name_0001.png`…). Frame range defaults to the work area. Onion skin/overlays are never exported.
   Verified by decoding the GIF with an independent decoder in the tests, and by opening a generated file with ffmpeg/ImageMagick.
-- **No video encoder** is built in (no MP4/MOV/WebM; audio can be exported separately as a WAV mixdown). Use the PNG sequence with ffmpeg. GIF is 256 colours per frame,
+- **Video export needs ffmpeg**, which is not bundled (licence): install it or set its path in Preferences. Formats: MP4 H.264/H.265, WebM VP9 (+alpha), ProRes 422/4444, animated WebP; audio layers are mixed in. Tested on Linux with a real ffmpeg (H.264+AAC, cancel); other presets and Windows/macOS are untested. Audio can also be exported as a WAV mixdown. GIF is 256 colours per frame,
   1-bit transparency, and browsers play delays under 2 cs (above ~50 fps) slower than specified.
 - **Exposure sheet** now supports selecting several frames of one layer (drag / Shift+click); the selection is shared with the
   timeline, so Copy / Cut / Paste / Delete work from either.
@@ -438,7 +438,7 @@ Honest limits:
 - Audio plays only at 100 % playback speed (other speeds are silent). Sound is not tied to the work range or to symbol timelines.
 - Nothing is resampled for non-100 % speed, no time-stretch, no per-clip fades/envelopes besides keyframed volume, no effects, no audio inside symbols.
 - Qt Multimedia is now a build dependency (CMake falls back to WAV + ffmpeg-CLI decoding and silent playback if it is missing; CI installs it).
-- Video export with audio muxing (Phase 11) is not done yet: use the mixdown WAV with ffmpeg.
+- Video export (Phase 11) is in: see Export. Still to do: render queue, installer/packaging, user docs. Only H.264+AAC is covered by an automated test.
 
 ## Renamed: MyndCraft -> MyndFrame
 - Executable `myndframe`, window title/About/dialogs, crash-log name, CI artifact names (`MyndFrame-windows-x64-portable`, `MyndFrame-macos`), README.

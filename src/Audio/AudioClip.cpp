@@ -10,6 +10,8 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
+#include "Core/Ffmpeg.h"
+#include "Core/Settings.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -117,7 +119,7 @@ bool decodeWithQt(const QString& path, std::vector<float>* out, QString* error) 
 }
 #endif
 
-QString findFfmpeg() { return QStandardPaths::findExecutable("ffmpeg"); }
+QString findFfmpeg() { return ffmpeg::find(settings::ffmpegPath()); }
 
 bool decodeWithFfmpeg(const QString& path, std::vector<float>* out, QString* error) {
     const QString exe = findFfmpeg();

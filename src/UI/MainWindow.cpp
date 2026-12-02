@@ -18,6 +18,10 @@
 #include <QCloseEvent>
 #include <QColorDialog>
 #include <QDialog>
+#include <QHBoxLayout>
+#include <QPushButton>
+#include <QLineEdit>
+#include <QSlider>
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QGuiApplication>
@@ -41,6 +45,8 @@
 #include <QProgressDialog>
 #include <QSpinBox>
 #include "Core/Exporter.h"
+#include "Core/VideoExport.h"
+#include "Core/Ffmpeg.h"
 #include "Core/Settings.h"
 #include "Graphics/GpuEffects.h"
 #include "Scene3D/RenderGpu.h"
@@ -993,6 +999,13 @@ void MainWindow::actExportAnimation() {
     dlg.setWindowTitle(tr("Export Animation"));
     auto* form = new QFormLayout(&dlg);
     auto* fmt = new QComboBox; fmt->addItems({tr("Animated GIF"), tr("PNG sequence")});
+    // Video formats come from ffmpeg (not bundled): offer those this machine's ffmpeg can encode.
+    QString ffExe = ffmpeg::find(settings::ffmpegPath());
+    ffmpeg::Info ffInfo; QVector<const video::Preset*> vids;
+    if (!ffExe.isEmpty() && ffmpeg::probe(ffExe, &ffInfo, nullptr))
+        for (const auto& pr : video::presets()) if (video::usable(pr, ffInfo)) { vids << &pr; fmt->addItem(pr.label); }
+    auto* quality = new QSlider(Qt::Horizontal); quality->setRange(0, 100); quality->setValue(75);
+    auto* withAudio = new QCheckBox(tr("Include the audio layers")); withAudio->setChecked(true);
     auto* first = new QSpinBox; auto* last = new QSpinBox;
     const int maxF = qMax(0, m_doc->durationFrames() - 1);
     for (auto* sp : {first, last}) sp->setRange(0, maxF);
@@ -1010,19 +1023,48 @@ void MainWindow::actExportAnimation() {
     form->addRow(tr("GIF loops:"), loops);
     form->addRow(QString(), alphaPass);
     form->addRow(QString(), depthPass);
-    auto* note = new QLabel(tr("Frames are numbered from the first one exported. Onion skin is never included. "
-                               "No video encoder is built in; use the PNG sequence with ffmpeg for video."));
+    form->addRow(tr("Video quality:"), quality);
+    form->addRow(QString(), withAudio);
+    auto* note = new QLabel(vids.isEmpty()
+        ? tr("Frames are numbered from the first one exported. Onion skin is never included. Video export (MP4, WebM, ProRes) needs ffmpeg, which is not bundled: "
+             "install it or set its location in Preferences, then reopen this dialog.")
+        : tr("Frames are numbered from the first one exported. Onion skin is never included. Video is encoded by ffmpeg (%1).").arg(ffInfo.version));
     note->setWordWrap(true); note->setMinimumWidth(360);
     form->addRow(note);
     auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
     form->addRow(bb);
-    connect(fmt, &QComboBox::currentIndexChanged, &dlg, [=](int i) { loops->setEnabled(i == 0); alphaPass->setEnabled(i == 1); depthPass->setEnabled(i == 1); });
-    alphaPass->setEnabled(false); depthPass->setEnabled(false);
+    auto syncFmt = [=](int i) {
+        const video::Preset* vp = i >= 2 ? vids.value(i - 2) : nullptr;
+        loops->setEnabled(i == 0); alphaPass->setEnabled(i == 1); depthPass->setEnabled(i == 1);
+        quality->setEnabled(vp && vp->hasQuality); withAudio->setEnabled(vp && vp->audio);
+        transparent->setEnabled(i < 2 || (vp && vp->alpha));
+    };
+    connect(fmt, &QComboBox::currentIndexChanged, &dlg, syncFmt);
+    syncFmt(0);
     if (dlg.exec() != QDialog::Accepted) return;
     if (last->value() < first->value()) { QMessageBox::warning(this, tr("Export Animation"), tr("The last frame comes before the first.")); return; }
 
+    if (fmt->currentIndex() >= 2) {
+        const video::Preset* vp = vids.value(fmt->currentIndex() - 2);
+        const QString vp_path = QFileDialog::getSaveFileName(this, tr("Export video"), {}, QString("%1 (*.%2)").arg(vp->label.section(" — ", 0, 0), vp->extension));
+        if (vp_path.isEmpty()) return;
+        QString path = vp_path; if (QFileInfo(path).suffix().isEmpty()) path += "." + vp->extension;
+        video::VideoOptions vo;
+        vo.ffmpegPath = settings::ffmpegPath(); vo.preset = vp->id;
+        vo.firstFrame = first->value(); vo.lastFrame = last->value();
+        vo.quality = quality->value(); vo.includeAudio = withAudio->isChecked(); vo.transparent = transparent->isChecked() && vp->alpha;
+        QProgressDialog vprog(tr("Encoding video…"), tr("Cancel"), 0, vo.lastFrame - vo.firstFrame + 1, this);
+        vprog.setWindowModality(Qt::WindowModal); vprog.setMinimumDuration(400);
+        vo.progress = [&vprog](int done, int) { vprog.setValue(done); QApplication::processEvents(); return !vprog.wasCanceled(); };
+        QString verr;
+        const bool vok = video::writeVideo(*m_doc, path, vo, &verr);
+        vprog.close();
+        if (!vok) { if (!verr.contains("cancel", Qt::CaseInsensitive)) QMessageBox::critical(this, tr("Export failed"), verr); else statusBar()->showMessage(tr("Export cancelled"), 3000); }
+        else statusBar()->showMessage(tr("Exported %1").arg(path), 4000);
+        return;
+    }
     const bool gif = fmt->currentIndex() == 0;
     const QString p = gif ? QFileDialog::getSaveFileName(this, tr("Export GIF"), {}, tr("GIF (*.gif)"))
                           : QFileDialog::getSaveFileName(this, tr("Export PNG sequence (base name)"), {}, tr("PNG (*.png)"));
@@ -1081,11 +1123,25 @@ void MainWindow::actPreferences() {
     scrub->setChecked(settings::audioScrub());
     scrub->setToolTip(tr("Lets you hear the audio layers while dragging the playhead or stepping through frames."));
     form->addRow(scrub);
+    auto* ffEdit = new QLineEdit(settings::ffmpegPath());
+    ffEdit->setPlaceholderText(tr("automatic (next to the app, then PATH)"));
+    ffEdit->setToolTip(tr("Location of the ffmpeg program (or its folder). Used for video export and for decoding audio formats such as MP3. ffmpeg is not bundled."));
+    auto* ffBrowse = new QPushButton(tr("Browse…"));
+    connect(ffBrowse, &QPushButton::clicked, &dlg, [&] { const QString f = QFileDialog::getOpenFileName(&dlg, tr("Locate ffmpeg")); if (!f.isEmpty()) ffEdit->setText(f); });
+    auto* ffRow = new QHBoxLayout; ffRow->addWidget(ffEdit, 1); ffRow->addWidget(ffBrowse);
+    form->addRow(tr("ffmpeg location"), ffRow);
+    auto* ffInfoLbl = new QLabel; ffInfoLbl->setWordWrap(true);
+    {
+        const QString exe = ffmpeg::find(settings::ffmpegPath()); ffmpeg::Info fi;
+        ffInfoLbl->setText(!exe.isEmpty() && ffmpeg::probe(exe, &fi, nullptr) ? tr("Found: %1 (%2)").arg(exe, fi.version) : tr("ffmpeg not found: video export and MP3 import are unavailable."));
+    }
+    form->addRow(ffInfoLbl);
     auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     form->addRow(bb);
     connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
     if (dlg.exec() != QDialog::Accepted) return;
+    settings::setFfmpegPath(ffEdit->text().trimmed());
     settings::setAutosaveEnabled(on->isChecked());
     settings::setAutosaveIntervalSeconds(iv->value());
     settings::setDefaultGridSize(gs->value());
