@@ -138,14 +138,14 @@ private slots:
         s->setTool(ToolId::Select);
         click(70, 70);
         QCOMPARE(s->selectedShapes().size(), 1);
-        drag({{70, 70}, {90, 95}});                              // move by (20, 25)
+        drag({{70, 70}, {90, 95}}, Qt::AltModifier);              // Alt+drag moves just the shape, by (20, 25)
         QVERIFY(QLineF(v->shapes[0].nodes[0].pos, QPointF(60, 65)).length() <= 1.0);
         QVERIFY(QLineF(v->shapes[1].nodes[0].pos, second0).length() < 1e-9);   // untouched
         QCOMPARE(w->document()->undoStack()->undoText(), QString("Move Shapes"));
         w->document()->undoStack()->undo();
         QVERIFY(QLineF(v->shapes[0].nodes[0].pos, first0).length() < 1e-9);
         // Marquee selects both; group; clicking one then selects both; moving moves both.
-        drag({{10, 10}, {260, 150}});
+        drag({{10, 10}, {260, 150}}, Qt::AltModifier);              // Alt+drag on empty space = marquee
         QCOMPARE(s->selectedShapes().size(), 2);
         QTest::keyClick(w.get(), Qt::Key_G, Qt::ControlModifier);
         QVERIFY(!v->shapes[0].groupId.isNull());
@@ -153,7 +153,7 @@ private slots:
         s->clearSelection();
         click(70, 70);
         QCOMPARE(s->selectedShapes().size(), 2);
-        drag({{70, 70}, {80, 70}});
+        drag({{70, 70}, {80, 70}}, Qt::AltModifier);
         QVERIFY(QLineF(v->shapes[0].nodes[0].pos, QPointF(50, 40)).length() <= 1.0);
         QVERIFY(QLineF(v->shapes[1].nodes[0].pos, QPointF(160, 40)).length() <= 1.0);
         QVERIFY(QLineF(v->shapes[1].nodes[0].pos - v->shapes[0].nodes[0].pos, QPointF(110, 0)).length() < 1e-9);  // moved together
@@ -193,19 +193,19 @@ private slots:
         QCOMPARE(v->shapes.last().nodes.size(), 3);
     }
 
-    void selectToolEditsPointsWithCtrlEvenAfterTheLayerWasMovedWithAlt() {
+    void selectToolDragsTheLayerCtrlEditsPointsAndAltMovesShapes() {
         s->setTool(ToolId::Pen);
         click(50, 200); click(150, 100); click(250, 200);
         QTest::keyClick(cv, Qt::Key_Return);
         Layer* v = s->activeLayer();
         QCOMPARE(v->shapes.size(), 1);
         s->setTool(ToolId::Select);
-        drag({{150, 150}, {170, 150}}, Qt::AltModifier);              // Alt+drag moves the whole layer by (20, 0)
+        drag({{150, 150}, {170, 150}});                               // a plain drag moves the whole layer by (20, 0)
         QVERIFY(qAbs(v->xformAt(0).position.x() - 20) < 1.5);
         QVERIFY(QLineF(v->shapes[0].nodes[1].pos, QPointF(150, 100)).length() <= 1.5);   // the shape itself is untouched
         drag({{170, 100}, {170, 60}}, Qt::ControlModifier);          // Ctrl+drag the point where it now appears
         QVERIFY(QLineF(v->shapes[0].nodes[1].pos, QPointF(150, 60)).length() <= 1.5);
-        drag({{120, 130}, {120, 110}});                              // plain drag still moves the shape
+        drag({{120, 130}, {120, 110}}, Qt::AltModifier);             // Alt+drag moves just the shape
         QVERIFY(v->shapes[0].nodes[0].pos.y() < 200);
     }
 
@@ -578,7 +578,7 @@ private slots:
         QCOMPARE(t->textContent.text, QString("Move me"));
         const QPointF p0 = t->textContent.pos;
         s->setTool(ToolId::Select);
-        drag({{p0.x() + 10, p0.y() + 10}, {p0.x() + 50, p0.y() + 40}});
+        drag({{p0.x() + 10, p0.y() + 10}, {p0.x() + 50, p0.y() + 40}}, Qt::AltModifier);   // Alt+drag moves the text itself; a plain drag moves the layer
         QVERIFY(QLineF(t->textContent.pos, p0 + QPointF(40, 30)).length() <= 1.5);
         w->document()->undoStack()->undo();
         QCOMPARE(t->textContent.pos, p0);

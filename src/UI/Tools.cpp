@@ -1156,7 +1156,7 @@ private:
 // ============================================================ Unified Select (V)
 // One selection tool that covers three jobs, chosen by what is active and the modifier held:
 //  - drawing / raster / group layers: transforms the whole layer (keyframeable);
-//  - vector and text layers: selects and moves shapes; Alt+drag transforms the whole layer instead;
+//  - vector and text layers: drag moves the whole layer (keyframeable) and clicking selects the shape under it; Alt+drag moves/marquee-selects shapes inside the layer;
 //  - Ctrl+drag (on a vector layer): edits points and handles, like Direct Selection.
 class UnifiedSelectTool : public Tool {
 public:
@@ -1172,19 +1172,16 @@ public:
         m_mapped = false;
         if (e.button == Qt::LeftButton && !e.alt() && !e.ctrl() && pathPress(e)) { m_active = nullptr; return; }
         if (!shapes) m_active = &m_layer;
-        else if (e.alt()) m_active = &m_layer;
-        else if (e.ctrl() && l->type == LayerType::Vector) { m_active = &m_direct; m_mapped = true; selectShapeUnderPoint(e); }
-        else if (l->type == LayerType::Vector && onSelectedPoint(e)) { m_active = &m_direct; m_mapped = true; }   // a visible point is grabbed directly
-        else if (movesLayerNotShapes(l)) {
-            // Animating (Auto-Key on, or the layer's Position already has keyframes): dragging the artwork moves the layer, so the move is keyframed.
-            // Geometry is still edited by grabbing a visible point, Ctrl, or with Auto-Key off on a layer that is not animated.
+        else if (e.ctrl() && l->type == LayerType::Vector) { m_active = &m_direct; m_mapped = true; selectShapeUnderPoint(e); }   // Ctrl: individual points
+        else if (e.alt()) { m_active = &m_select; m_mapped = true; }                                                           // Alt: move / marquee-select shapes inside the layer
+        else {
+            // Plain drag moves the whole layer (keyframed when Auto-Key is on or Position is animated). A click also selects the shape under it.
             if (l->type == LayerType::Vector) {
                 const int hit = topmostHit(*l, local(e).doc, kHitPx / m_c->zoom());
                 if (hit >= 0 && !m_s->selectedShapes().contains(l->shapes[hit].id)) m_s->setSelectedShapes(m_s->expandGroups(*l, {l->shapes[hit].id}));
             }
             m_active = &m_layer;
         }
-        else { m_active = &m_select; m_mapped = true; }
         m_active->press(m_mapped ? local(e) : e);
     }
     void move(const PointerEvent& e) override {
@@ -1230,7 +1227,7 @@ public:
         m_select.paintOverlay(p, lt);
         const bool editing = l->type == LayerType::Vector && (QGuiApplication::keyboardModifiers() & Qt::ControlModifier);
         if (!editing) {
-            // The anchor points of the selected shapes are always visible (grab one to move it; Ctrl shows every shape's points).
+            // The selected shapes are outlined; their points show (and can be grabbed) while Ctrl is held.
             if (l->type != LayerType::Vector) return;
             p.setRenderHint(QPainter::Antialiasing);
             for (const VectorShape& sh : l->shapes) {
@@ -1238,7 +1235,6 @@ public:
                 p.setPen(QPen(QColor(20, 120, 255), 1));
                 p.setBrush(Qt::NoBrush);
                 p.drawPath(lt.map(sh.path()));
-                for (const PathNode& n : sh.nodes) drawSquare(p, lt.map(n.pos), 4, false);
             }
             return;
         }
@@ -1387,12 +1383,6 @@ private:
     QString m_pathMerge;
     PropertyTracks m_pathOrig;
 
-    bool movesLayerNotShapes(const Layer* l) const {
-        if (!l) return false;
-        if (m_s->autoKey()) return true;
-        const auto it = l->tracks.find("transform.position");
-        return it != l->tracks.end() && !it->keys.isEmpty();
-    }
     static bool isShapeLayer(const Layer* l) { return l && (l->type == LayerType::Vector || l->type == LayerType::Text); }
     QTransform layerMatrix(const Layer* l) const {
         if (!l || !m_s->doc()) return {};

@@ -490,15 +490,15 @@ private slots:
         QVERIFY(!doc->findLayer(v)->tracks.contains("transform.position"));
     }
 
-    void selectToolDragEditsTheShapeWhenNotAnimating() {
+    void selectToolAltDragEditsTheShapeGeometry() {
         const QUuid v = s->addLayerAboveActive(LayerType::Vector, "V");
         VectorShape e = VectorShape::makeEllipse(QRectF(200, 100, 100, 100));
         e.fill.type = Paint::Solid; e.fill.color = Qt::blue;
         doc->setShapes(v, {e}, "e");
         s->setActiveLayer(v);
         s->setTool(ToolId::Select);
-        s->setAutoKey(false);
-        drag({250, 150}, {290, 150});
+        s->setAutoKey(true);                                                          // even while animating, Alt edits the geometry
+        drag({250, 150}, {290, 150}, Qt::AltModifier);
         QVERIFY(!doc->findLayer(v)->tracks.contains("transform.position"));
         QVERIFY(doc->findLayer(v)->shapes[0].nodes[0].pos != e.nodes[0].pos);          // the shape itself moved
     }
@@ -862,7 +862,7 @@ private slots:
         QVERIFY(vl->hasShapeTween());
     }
 
-    void theShapeMorphCanBeMadeByDraggingVisiblePointsWithTheSelectTool() {
+    void theShapeMorphCanBeMadeByCtrlDraggingPointsWithTheSelectTool() {
         const QUuid v = s->addLayerAboveActive(LayerType::Vector, "Shape");
         Layer* vl = doc->findLayer(v);
         ShapeList sl; sl.append(VectorShape::makeRect(QRectF(100, 100, 60, 60)));
@@ -876,7 +876,7 @@ private slots:
         QTest::mouseClick(cv, Qt::LeftButton, {}, view(130, 130));
         QCOMPARE(s->selectedShapes().size(), 1);
         const QPointF corner = vl->shapes[0].nodes[1].pos;                   // top-right
-        drag(corner, corner + QPointF(80, -40));
+        drag(corner, corner + QPointF(80, -40), Qt::ControlModifier);        // Ctrl+drag grabs the point
         QVERIFY(s->toggleEditEndShape(v));                                   // back to the start shape: it must not have changed
         QCOMPARE(vl->shapes[0].nodes[1].pos, corner);
         QVERIFY(vl->morphShapes[0].nodes[1].pos.x() > corner.x() + 70);      // only that point moved in the end shape
