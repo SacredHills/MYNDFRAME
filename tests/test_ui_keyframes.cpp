@@ -429,6 +429,61 @@ private slots:
         QCOMPARE(keys("transform.position"), QStringList{"0:60"});
     }
 
+    void vectorLayerKeyframesViaPanelAndViaSelectToolDrag() {
+        const QUuid v = s->addLayerAboveActive(LayerType::Vector, "V");
+        VectorShape e = VectorShape::makeEllipse(QRectF(200, 100, 100, 100));
+        e.fill.type = Paint::Solid; e.fill.color = Qt::blue;
+        doc->setShapes(v, {e}, "e");
+        s->setActiveLayer(v);
+        // (a) typed values through the panel: key at 0, move at the last frame
+        PropertiesPanel* p = panel();
+        p->stopwatch("transform.position")->click();
+        doc->setCurrentFrame(20);
+        p->field("transform.position", 0)->setValue(100);
+        p->field("transform.position", 0)->editingFinished();
+        QVERIFY(doc->findLayer(v)->tracks["transform.position"].keys.size() == 2);
+        Compositor::Options o; o.frame = 0;  const QImage a = Compositor::render(*doc, doc->canvasRect(), o);
+        o.frame = 20; const QImage b = Compositor::render(*doc, doc->canvasRect(), o);
+        QCOMPARE(a.pixelColor(250, 150), QColor(Qt::blue));
+        QCOMPARE(b.pixelColor(250, 150), QColor(Qt::white));          // moved away
+        QCOMPARE(b.pixelColor(350, 150), QColor(Qt::blue));
+    }
+
+    void selectToolDragOnAVectorLayerWithAutoKeyKeyframesThePosition() {
+        const QUuid v = s->addLayerAboveActive(LayerType::Vector, "V");
+        VectorShape e = VectorShape::makeEllipse(QRectF(200, 100, 100, 100));
+        e.fill.type = Paint::Solid; e.fill.color = Qt::blue;
+        doc->setShapes(v, {e}, "e");
+        s->setActiveLayer(v);
+        s->setTool(ToolId::Select);
+        s->setAutoKey(true);
+        doc->setCurrentFrame(0);
+        drag({250, 150}, {290, 150});
+        QVERIFY2(doc->findLayer(v)->tracks.contains("transform.position"), "dragging a shape with Auto-Key on should make a Position keyframe");
+        QCOMPARE(doc->findLayer(v)->shapes[0].nodes[0].pos, e.nodes[0].pos);            // the geometry itself is untouched
+        doc->setCurrentFrame(20);
+        drag({290, 150}, {350, 150});                                                   // second key at frame 20
+        QCOMPARE(doc->findLayer(v)->tracks["transform.position"].keys.size(), 2);
+        Compositor::Options o; o.frame = 0;  const QImage a = Compositor::render(*doc, doc->canvasRect(), o);
+        o.frame = 20; const QImage b = Compositor::render(*doc, doc->canvasRect(), o);
+        QCOMPARE(a.pixelColor(290, 150), QColor(Qt::blue));
+        QCOMPARE(b.pixelColor(290, 150), QColor(Qt::white));
+        QCOMPARE(b.pixelColor(350, 150), QColor(Qt::blue));                             // it travelled
+    }
+
+    void selectToolDragEditsTheShapeWhenNotAnimating() {
+        const QUuid v = s->addLayerAboveActive(LayerType::Vector, "V");
+        VectorShape e = VectorShape::makeEllipse(QRectF(200, 100, 100, 100));
+        e.fill.type = Paint::Solid; e.fill.color = Qt::blue;
+        doc->setShapes(v, {e}, "e");
+        s->setActiveLayer(v);
+        s->setTool(ToolId::Select);
+        s->setAutoKey(false);
+        drag({250, 150}, {290, 150});
+        QVERIFY(!doc->findLayer(v)->tracks.contains("transform.position"));
+        QVERIFY(doc->findLayer(v)->shapes[0].nodes[0].pos != e.nodes[0].pos);          // the shape itself moved
+    }
+
     void theSelectToolTransformsDrawingLayersSoThereIsNoSeparateLayerTool() {
         s->setTool(ToolId::Select);
         s->setAutoKey(true);

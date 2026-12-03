@@ -1142,6 +1142,15 @@ public:
         else if (e.alt()) m_active = &m_layer;
         else if (e.ctrl() && l->type == LayerType::Vector) { m_active = &m_direct; m_mapped = true; selectShapeUnderPoint(e); }
         else if (l->type == LayerType::Vector && onSelectedPoint(e)) { m_active = &m_direct; m_mapped = true; }   // a visible point is grabbed directly
+        else if (movesLayerNotShapes(l)) {
+            // Animating (Auto-Key on, or the layer's Position already has keyframes): dragging the artwork moves the layer, so the move is keyframed.
+            // Geometry is still edited by grabbing a visible point, Ctrl, or with Auto-Key off on a layer that is not animated.
+            if (l->type == LayerType::Vector) {
+                const int hit = topmostHit(*l, local(e).doc, kHitPx / m_c->zoom());
+                if (hit >= 0 && !m_s->selectedShapes().contains(l->shapes[hit].id)) m_s->setSelectedShapes(m_s->expandGroups(*l, {l->shapes[hit].id}));
+            }
+            m_active = &m_layer;
+        }
         else { m_active = &m_select; m_mapped = true; }
         m_active->press(m_mapped ? local(e) : e);
     }
@@ -1345,6 +1354,12 @@ private:
     QString m_pathMerge;
     PropertyTracks m_pathOrig;
 
+    bool movesLayerNotShapes(const Layer* l) const {
+        if (!l) return false;
+        if (m_s->autoKey()) return true;
+        const auto it = l->tracks.find("transform.position");
+        return it != l->tracks.end() && !it->keys.isEmpty();
+    }
     static bool isShapeLayer(const Layer* l) { return l && (l->type == LayerType::Vector || l->type == LayerType::Text); }
     QTransform layerMatrix(const Layer* l) const {
         if (!l || !m_s->doc()) return {};

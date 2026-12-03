@@ -456,3 +456,6 @@ rsvg-convert against the app's own render (0.09% RMSE, anti-aliasing only). Not 
 
 ## Shape tools on animation layers
 Line/Rectangle/Ellipse/Polygon now paint into the current frame's drawing when an animation layer is active (creating the drawing if the frame has none; one undo step; stays on the animation layer). The result is pixels, not editable shapes. The Pen tool still creates a separate vector layer instead.
+
+## Select tool on vector/text layers while animating
+Dragging artwork with the Select tool now moves the layer (keyframing Position) when Auto-Key is on or the layer's Position already has keyframes; before, only Alt+drag did this and a plain drag silently edited the shape geometry on every frame. With Auto-Key off and no Position keys a plain drag still edits the shape; grabbing a visible point or holding Ctrl still edits geometry. Tested headlessly (drag makes keys, the shape travels between them); not hand-tested in the real window.
