@@ -459,7 +459,7 @@ Line/Rectangle/Ellipse/Polygon now paint into the current frame's drawing when a
 
 ## Select tool gestures (vector/text layers)
 - Plain drag: moves the whole layer (keyframes Position when Auto-Key is on or Position is already animated; otherwise just sets it). Clicking also selects the shape under the cursor.
-- Ctrl+drag: select and edit individual points / handles (points are only shown while Ctrl is held).
+- Ctrl+drag: select and edit individual points / handles (a selected shape always shows its points; Ctrl is needed to grab them).
 - Alt+drag: move the selected shape(s) inside the layer; Alt+drag on empty space = marquee select.
 Replaces the old scheme (plain = shape, Alt = layer). Free Transform (Q) on a vector/text layer hands over to the layer transform while animating, otherwise rewrites shape geometry. Tested headlessly only, not hand-tested in the real window.
 

@@ -1234,7 +1234,7 @@ public:
         m_select.paintOverlay(p, lt);
         const bool editing = l->type == LayerType::Vector && (QGuiApplication::keyboardModifiers() & Qt::ControlModifier);
         if (!editing) {
-            // The selected shapes are outlined; their points show (and can be grabbed) while Ctrl is held.
+            // The selected shapes always show their points (and the handles of the selected point); grabbing one takes Ctrl.
             if (l->type != LayerType::Vector) return;
             p.setRenderHint(QPainter::Antialiasing);
             for (const VectorShape& sh : l->shapes) {
@@ -1243,6 +1243,7 @@ public:
                 p.setBrush(Qt::NoBrush);
                 p.drawPath(lt.map(sh.path()));
             }
+            m_direct.paintOverlay(p, lt);
             return;
         }
         // Holding Ctrl: show the points of every shape (the selected one in full, with its handles).
