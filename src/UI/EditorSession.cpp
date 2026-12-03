@@ -427,6 +427,7 @@ QSet<QUuid> EditorSession::expandGroups(const Layer& l, const QSet<QUuid>& ids) 
 
 void EditorSession::setTool(ToolId t) {
     if (t == m_tool) return;
+    if (m_keyedOpen) endKeyedShapeEdit(m_keyedLayerId);              // never leave a keyed point edit (and its undo step) open
     m_tool = t;
     emit toolChanged(t);
 }
@@ -708,7 +709,9 @@ bool EditorSession::addShapePose(const QUuid& layer, int frame) {
 
 bool EditorSession::beginKeyedShapeEdit(const QUuid& layer, int frame) {
     Layer* l = editableTracksLayer(this, layer);
-    if (m_keyedOpen || !l || !m_doc || l->type != LayerType::Vector || l->shapes.isEmpty() || frame < 0 || frame >= m_doc->durationFrames()) return false;
+    if (m_keyedOpen) endKeyedShapeEdit(m_keyedLayerId);                 // a stale open edit must not block keying
+    l = editableTracksLayer(this, layer);
+    if (!l || !m_doc || l->type != LayerType::Vector || l->shapes.isEmpty() || frame < 0 || frame >= m_doc->durationFrames()) return false;
     const PropertyDef* d = findPropertyDef("shape.morph");
     if (!l->hasShapeTween() && frame == 0) return false;                       // frame 0 of a layer without a tween: the base shapes
     if (l->hasShapeTween()) {                                                   // only the plain "pose i at 100 * i %" layout can be keyed this way
@@ -719,6 +722,7 @@ bool EditorSession::beginKeyedShapeEdit(const QUuid& layer, int frame) {
         if (trk.indexOfKey(frame) < 0 && l->poseCount() >= 19) { emit message(tr("A shape can have at most 19 keyed poses.")); return false; }
     }
     const QSet<QUuid> sel = m_selected;
+    m_keyedLayerId = layer;
     m_keyedIndex = m_doc->undoStack()->index();
     m_doc->undoStack()->beginMacro(tr("Key Shape Points"));
     if (!l->hasShapeTween()) {

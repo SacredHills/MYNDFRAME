@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "Scene/Document.h"
 #include "Scene3D/Anim3D.h"
 
@@ -384,6 +385,30 @@ void Document::setShapes(const QUuid& layerId, const ShapeList& after, const QSt
     if (!l || l->type != LayerType::Vector) return;
     const ShapeList b = before ? *before : l->shapes;
     if (b == after) return;
+    if (l->hasShapeTween()) {
+        // Shapes added to / removed from a layer with a shape tween must exist in every pose, or the morph would pair the wrong shapes.
+        QSet<QUuid> had, has;
+        for (const VectorShape& x : b) had.insert(x.id);
+        for (const VectorShape& x : after) has.insert(x.id);
+        ShapeList added;
+        for (const VectorShape& x : after) if (!had.contains(x.id)) added.append(x);
+        const bool removed = std::any_of(b.begin(), b.end(), [&](const VectorShape& x) { return !has.contains(x.id); });
+        if (!added.isEmpty() || removed) {
+            const int editing = l->editingPose;
+            m_undo.beginMacro(text);
+            m_undo.push(new VectorStateCommand(this, layerId, b, after, text));
+            QVector<ShapeList> poses = l->poses();                  // the edited pose is `after` now
+            for (int i = 0; i < poses.size(); ++i) {
+                if (i == editing) continue;
+                ShapeList& pl = poses[i];
+                pl.erase(std::remove_if(pl.begin(), pl.end(), [&](const VectorShape& x) { return !has.contains(x.id) && had.contains(x.id); }), pl.end());
+                for (const VectorShape& x : added) pl.append(x);
+            }
+            setShapePoses(layerId, poses, editing, text);
+            m_undo.endMacro();
+            return;
+        }
+    }
     m_undo.push(new VectorStateCommand(this, layerId, b, after, text));
 }
 

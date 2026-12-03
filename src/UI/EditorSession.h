@@ -187,6 +187,7 @@ public:
     // end... returns to normal and drops the new key again when nothing was changed. One undo step.
     bool beginKeyedShapeEdit(const QUuid& layer, int frame);
     void endKeyedShapeEdit(const QUuid& layer);
+    bool undoMacroStuck() const { return m_keyedOpen; }   // a keyed point edit is still open (for tests)
     bool deleteSelectedKeys();
     bool moveSelectedKeys(int deltaFrames);
     bool easeSelectedKeys(EasePreset preset, bool incoming = true, bool outgoing = true);
@@ -247,7 +248,7 @@ private:
     FrameClip m_clip;
     bool m_autoKey = false;
     QVector<KeyRef> m_keySel;
-    bool m_keyedOpen = false; int m_keyedIndex = 0; ShapeList m_keyedBefore;
+    bool m_keyedOpen = false; QUuid m_keyedLayerId; int m_keyedIndex = 0; ShapeList m_keyedBefore;
     KeyClip m_keyClip;
     bool m_keyClipActive = false;
     Compositor::OnionSkin m_onion;

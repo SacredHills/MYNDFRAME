@@ -561,6 +561,68 @@ private slots:
         QVERIFY(QLineF(cornerAt(5), at5).length() < 1.5);
     }
 
+    void drawingMoreShapesOnALayerWithKeyedPoints() {
+        const QUuid v = s->addLayerAboveActive(LayerType::Vector, "Shape");
+        Layer* vl = doc->findLayer(v);
+        ShapeList sl; sl.append(VectorShape::makeRect(QRectF(100, 100, 60, 60)));
+        sl[0].fill.color = Qt::red; sl[0].stroke.enabled = false;
+        doc->setShapes(v, sl, "add");
+        s->setActiveLayer(v);
+        s->setTool(ToolId::Select);
+        s->setAutoKey(true);
+        cv->actualPixels(); cv->panBy({0, 0}); QApplication::processEvents();
+        const QPointF corner = vl->shapes[0].nodes[1].pos;
+        doc->setCurrentFrame(10);
+        drag(corner, corner + QPointF(80, 0), Qt::ControlModifier);
+        QVERIFY(vl->hasShapeTween());
+        // now draw a new rectangle at frame 10 on the same layer
+        s->setTool(ToolId::Rectangle);
+        s->setAutoKey(false);
+        drag({300, 200}, {360, 260});
+        QCOMPARE(s->activeLayer()->id, v);                                   // still the same layer
+        for (int f : {0, 5, 10, 15, 20}) {
+            Compositor::Options o; o.frame = f;
+            QCOMPARE(Compositor::render(*doc, doc->canvasRect(), o).pixelColor(330, 230).alpha(), 255);   // the new shape is there on every frame
+        }
+        QCOMPARE(vl->poses()[0].size(), 2); QCOMPARE(vl->poses()[1].size(), 2);
+        doc->undoStack()->undo();                                            // one step takes it out of every pose
+        QCOMPARE(vl->shapes.size(), 1); QCOMPARE(vl->morphShapes.size(), 1);
+        doc->undoStack()->redo();
+        QCOMPARE(vl->shapes.size(), 2); QCOMPARE(vl->morphShapes.size(), 2);
+        QCOMPARE(vl->shapes.size(), 2);
+        QCOMPARE(vl->morphShapes.size(), 2);                                 // every pose has both shapes
+    }
+
+    void penAndLineStillWorkAfterKeyingPointsWithAutoKeyOn() {
+        const QUuid v = s->addLayerAboveActive(LayerType::Vector, "Shape");
+        Layer* vl = doc->findLayer(v);
+        ShapeList sl; sl.append(VectorShape::makeRect(QRectF(100, 100, 60, 60)));
+        sl[0].fill.color = Qt::red; sl[0].stroke.enabled = false;
+        doc->setShapes(v, sl, "add");
+        s->setActiveLayer(v);
+        s->setTool(ToolId::Select);
+        s->setAutoKey(true);
+        cv->actualPixels(); cv->panBy({0, 0}); QApplication::processEvents();
+        const QPointF corner = vl->shapes[0].nodes[1].pos;
+        doc->setCurrentFrame(10);
+        drag(corner, corner + QPointF(80, 0), Qt::ControlModifier);
+        QVERIFY(vl->hasShapeTween());
+        QVERIFY(!s->undoMacroStuck());
+        s->setTool(ToolId::Line);                                            // Auto-Key stays ON
+        drag({20, 250}, {120, 250});
+        QCOMPARE(vl->shapes.size(), 2);
+        s->setTool(ToolId::Pen);
+        QTest::mouseClick(cv, Qt::LeftButton, {}, view(300, 50));
+        QTest::mouseClick(cv, Qt::LeftButton, {}, view(380, 50));
+        QTest::mouseClick(cv, Qt::LeftButton, {}, view(380, 120));
+        QTest::keyClick(cv, Qt::Key_Return);
+        QCOMPARE(vl->shapes.size(), 3);
+        QCOMPARE(vl->morphShapes.size(), 3);
+        QCOMPARE(vl->editingPose, 0);
+        doc->setCurrentFrame(0);
+        QVERIFY(vl->shapesAt(0).size() == 3 && vl->shapesAt(10).size() == 3 && vl->shapesAt(5).size() == 3);
+    }
+
     void selectToolAltDragEditsTheShapeGeometry() {
         const QUuid v = s->addLayerAboveActive(LayerType::Vector, "V");
         VectorShape e = VectorShape::makeEllipse(QRectF(200, 100, 100, 100));
