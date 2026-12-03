@@ -447,3 +447,9 @@ Honest limits:
 - The old `~/.myndcraft` fallback folder name (used only when the OS gives no app-data path) is now `~/.myndframe`.
 - Not done: app icon / branding, installer metadata, trademark clearance (only quick web searches were made; see chat).
 
+
+## SVG export (vector artwork)
+File > Export Image > "SVG vector". Writes the current frame's vector layers as SVG 1.1: layer transforms and opacity, groups, solid and
+linear-gradient fills, strokes (width, caps, joins, alpha), and a background rect. NOT included (the app says so after saving): raster, text,
+symbol and 3D layers; effects, masks, mattes and blend modes are ignored. Checked by an automated structure test and by rendering the SVG with
+rsvg-convert against the app's own render (0.09% RMSE, anti-aliasing only). Not opened in Illustrator/Inkscape/browsers. One frame only: no animated SVG.

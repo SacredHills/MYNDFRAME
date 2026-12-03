@@ -46,6 +46,7 @@
 #include <QSpinBox>
 #include "Core/Exporter.h"
 #include "Core/VideoExport.h"
+#include "Core/SvgExport.h"
 #include "Core/Ffmpeg.h"
 #include "Core/Settings.h"
 #include "Graphics/GpuEffects.h"
@@ -285,8 +286,16 @@ bool MainWindow::saveFile(const QString& path, QString* error) {
 
 bool MainWindow::exportImage(const QString& path, QString* error) {
     if (!m_doc) return false;
-    QImage img = Compositor::render(*m_doc);
     const QString ext = QFileInfo(path).suffix().toLower();
+    if (ext == "svg") {
+        svg::Report rep;
+        if (!svg::writeSvg(*m_doc, path, {}, &rep, error)) return false;
+        const QString note = rep.summary();
+        statusBar()->showMessage(tr("Exported %1 shapes as SVG. %2").arg(rep.shapes).arg(note), 8000);
+        if (!note.isEmpty()) QMessageBox::information(this, tr("Export SVG"), tr("Saved the vector artwork of the current frame.\n\n%1").arg(note));
+        return true;
+    }
+    QImage img = Compositor::render(*m_doc);
     if (ext == "jpg" || ext == "jpeg" || ext == "bmp") {
         QImage flat(img.size(), QImage::Format_RGB32);
         flat.fill(Qt::white);
@@ -986,7 +995,7 @@ bool MainWindow::actSaveAs() {
 }
 
 void MainWindow::actExport() {
-    const QString p = QFileDialog::getSaveFileName(this, tr("Export Image"), {}, tr("PNG (*.png);;JPEG (*.jpg *.jpeg);;BMP (*.bmp)"));
+    const QString p = QFileDialog::getSaveFileName(this, tr("Export Image"), {}, tr("PNG (*.png);;JPEG (*.jpg *.jpeg);;BMP (*.bmp);;SVG vector (*.svg)"));
     if (p.isEmpty()) return;
     QString err;
     if (!exportImage(p, &err)) QMessageBox::critical(this, tr("Export failed"), err);
