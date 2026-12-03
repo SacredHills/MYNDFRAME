@@ -656,7 +656,11 @@ public:
 
     void press(const PointerEvent& e) override {
         if (e.button != Qt::LeftButton) return;
-        Layer* l = m_s->editableLayer(LayerType::Vector, true);
+        // On an animation layer (a bitmap per frame) the shape is painted into the current frame's drawing, like a brush stroke.
+        m_pixels = false;
+        Layer* l = nullptr;
+        if (Layer* act = m_s->activeLayer(); act && act->type == LayerType::Animation) { l = m_s->editableLayer(LayerType::Raster, true); m_pixels = l != nullptr; }
+        else l = m_s->editableLayer(LayerType::Vector, true);
         if (!l) return;
         m_layer = l->id;
         m_a = m_b = m_c->snap(e.doc);
@@ -675,6 +679,24 @@ public:
         m_shift = e.shift(); m_alt = e.alt();
         Layer* l = m_s->doc()->findLayer(m_layer);
         VectorShape s = build();
+        if (m_pixels) {
+            m_pixels = false;
+            QImage* img = l && l->type == LayerType::Animation ? m_s->doc()->editImage(l) : nullptr;
+            if (img && QLineF(m_a, m_b).length() * m_c->zoom() >= 2 && !s.nodes.isEmpty()) {
+                s = m_s->styled(s);
+                if (m_id == ToolId::Line) s.fill.type = Paint::None;
+                const QImage before = img->copy();
+                QPainter ip(img);
+                ip.setRenderHint(QPainter::Antialiasing);
+                Compositor::drawShape(ip, s);
+                ip.end();
+                const QRect dirty = s.bounds().toAlignedRect().adjusted(-2, -2, 2, 2).intersected(img->rect());
+                m_s->doc()->commitRasterPatch(l->id, dirty, before, QObject::tr("Draw %1").arg(s.name));
+                m_s->doc()->emitContentChanged(dirty);
+            }
+            m_c->update();
+            return;
+        }
         if (l && l->type == LayerType::Vector && QLineF(m_a, m_b).length() * m_c->zoom() >= 2 && !s.nodes.isEmpty()) {
             s = m_s->styled(s);
             if (m_id == ToolId::Line) s.fill.type = Paint::None;
@@ -684,7 +706,7 @@ public:
         }
         m_c->update();
     }
-    void cancel() override { m_down = false; m_c->update(); }
+    void cancel() override { m_down = false; m_pixels = false; m_c->update(); }
     bool keyPress(QKeyEvent* k) override {
         if (m_down && k->key() == Qt::Key_Escape) { cancel(); return true; }
         return false;
@@ -727,7 +749,7 @@ private:
     }
     ToolId m_id;
     QPointF m_a, m_b;
-    bool m_down = false, m_shift = false, m_alt = false;
+    bool m_down = false, m_shift = false, m_alt = false, m_pixels = false;
     QUuid m_layer;
 };
 

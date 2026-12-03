@@ -453,3 +453,6 @@ File > Export Image > "SVG vector". Writes the current frame's vector layers as 
 linear-gradient fills, strokes (width, caps, joins, alpha), and a background rect. NOT included (the app says so after saving): raster, text,
 symbol and 3D layers; effects, masks, mattes and blend modes are ignored. Checked by an automated structure test and by rendering the SVG with
 rsvg-convert against the app's own render (0.09% RMSE, anti-aliasing only). Not opened in Illustrator/Inkscape/browsers. One frame only: no animated SVG.
+
+## Shape tools on animation layers
+Line/Rectangle/Ellipse/Polygon now paint into the current frame's drawing when an animation layer is active (creating the drawing if the frame has none; one undo step; stays on the animation layer). The result is pixels, not editable shapes. The Pen tool still creates a separate vector layer instead.

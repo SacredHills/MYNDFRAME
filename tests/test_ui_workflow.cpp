@@ -115,6 +115,19 @@ private slots:
         QCOMPARE(v->shapes.size(), 0);
     }
 
+    void shapeToolOnAnimationLayerDrawsIntoTheFrame() {
+        s->addLayerAboveActive(LayerType::Animation, "anim");
+        const QUuid animId = s->activeLayer()->id;
+        s->setTool(ToolId::Rectangle);
+        drag({{40, 40}, {160, 120}});
+        QVERIFY(s->activeLayer());
+        QCOMPARE(s->activeLayer()->id, animId);                                  // stays on the animation layer
+        QCOMPARE(cv->compositeImage().pixelColor(100, 80), s->style().fill);     // interior is filled
+        QVERIFY(s->doc()->undoStack()->count() > 0);
+        s->doc()->undoStack()->undo();
+        QVERIFY(cv->compositeImage().pixelColor(100, 80) != s->style().fill);
+    }
+
     void selectMoveAndGroupShapes() {
         s->setTool(ToolId::Rectangle);
         drag({{40, 40}, {100, 100}});
