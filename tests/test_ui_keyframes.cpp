@@ -519,6 +519,23 @@ private slots:
         QVERIFY(QLineF(cornerAt(5), corner + QPointF(40, 0)).length() < 1.5);   // halfway
         QCOMPARE(doc->undoStack()->index(), base + 1);                       // one undo step for the whole gesture
 
+        // the selected shape's points are drawn where the shape is drawn at this frame (not at the stored first pose)
+        {
+            auto blueNear = [&](QPointF doc) {
+                const QImage g = cv->grab().toImage();
+                const QPoint c = view(doc.x(), doc.y());
+                const double r = g.devicePixelRatio();
+                for (int dy = -6; dy <= 6; ++dy) for (int dx = -6; dx <= 6; ++dx) {
+                    const QColor px = g.pixelColor(int((c.x() + dx) * r), int((c.y() + dy) * r));
+                    if (qAbs(px.red() - 20) < 40 && qAbs(px.green() - 120) < 40 && px.blue() > 200) return true;
+                }
+                return false;
+            };
+            QApplication::processEvents();
+            QVERIFY(blueNear(cornerAt(10)));                    // where the moved point is drawn
+            QVERIFY(!blueNear(corner));                         // the stored first-pose position is not marked
+        }
+
         // frame 20: another key -> keeps going from where the shape was
         doc->setCurrentFrame(20);
         QVERIFY(QLineF(cornerAt(20), corner + QPointF(80, 0)).length() < 1.5);

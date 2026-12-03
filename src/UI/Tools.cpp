@@ -521,6 +521,12 @@ public:
         Layer* l = activeVector(m_s);
         VectorShape* s = l ? current(*l) : nullptr;
         if (!s) return;
+        if (m_display) {                                       // draw the shape as it is shown at this frame instead of the stored pose
+            const VectorShape* shown = nullptr;
+            for (const VectorShape& x : *m_display) if (x.id == s->id) { shown = &x; break; }
+            if (!shown) return;
+            s = const_cast<VectorShape*>(shown);               // read-only use below
+        }
         p.setRenderHint(QPainter::Antialiasing);
         p.setBrush(Qt::NoBrush);
         p.setPen(QPen(QColor(20, 120, 255), 1));
@@ -554,6 +560,9 @@ private:
     Drag m_drag = None;
     int m_node = -1;
     ShapeList m_before;
+    const ShapeList* m_display = nullptr;
+public:
+    void setDisplayShapes(const ShapeList* d) { m_display = d; }
 };
 
 // ============================================================ Pen tool
@@ -1232,12 +1241,19 @@ public:
         const QTransform lt = layerMatrix(l) * t;
         if (m_active && m_active->busy()) { (m_active == &m_layer ? m_layer.paintOverlay(p, t) : m_active->paintOverlay(p, lt)); return; }
         m_select.paintOverlay(p, lt);
+        // With Auto-Key on, Ctrl-dragging edits the pose at the current frame, so show the points where the shape is drawn now (not the stored first pose).
+        ShapeList shownAtFrame;
+        const bool atFrame = l->type == LayerType::Vector && m_s->autoKey() && l->hasShapeTween() && l->editingPose == 0 && m_s->doc();
+        if (atFrame) shownAtFrame = l->shapesAt(m_s->doc()->currentFrame());
+        const ShapeList& shown = atFrame ? shownAtFrame : l->shapes;
+        struct Reset { DirectSelectTool& d; ~Reset() { d.setDisplayShapes(nullptr); } } reset{m_direct};
+        if (atFrame) m_direct.setDisplayShapes(&shownAtFrame);
         const bool editing = l->type == LayerType::Vector && (QGuiApplication::keyboardModifiers() & Qt::ControlModifier);
         if (!editing) {
             // The selected shapes always show their points (and the handles of the selected point); grabbing one takes Ctrl.
             if (l->type != LayerType::Vector) return;
             p.setRenderHint(QPainter::Antialiasing);
-            for (const VectorShape& sh : l->shapes) {
+            for (const VectorShape& sh : shown) {
                 if (!m_s->selectedShapes().contains(sh.id)) continue;
                 p.setPen(QPen(QColor(20, 120, 255), 1));
                 p.setBrush(Qt::NoBrush);
@@ -1248,7 +1264,7 @@ public:
         }
         // Holding Ctrl: show the points of every shape (the selected one in full, with its handles).
         p.setRenderHint(QPainter::Antialiasing);
-        for (const VectorShape& sh : l->shapes) {
+        for (const VectorShape& sh : shown) {
             if (m_s->selectedShapes().contains(sh.id)) continue;
             p.setPen(QPen(QColor(20, 120, 255, 140), 1));
             p.setBrush(Qt::NoBrush);
