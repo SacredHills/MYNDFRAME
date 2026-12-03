@@ -1120,6 +1120,39 @@ private:
     bool m_moved = false;
 };
 
+// Free Transform on a vector/text layer rewrites the shape geometry (the same on every frame). While animating (Auto-Key on, or the layer's
+// Position already keyframed) it hands over to the layer transform instead, so the box keyframes Position / Scale / Rotation.
+class AnimationAwareFreeTransform : public Tool {
+public:
+    AnimationAwareFreeTransform(EditorSession* s, CanvasView* c) : Tool(s, c), m_free(s, c), m_layer(s, c) {}
+    ToolId id() const override { return ToolId::FreeTransform; }
+    bool busy() const override { return m_active && m_active->busy(); }
+    QCursor cursor() const override { return Qt::ArrowCursor; }
+    void press(const PointerEvent& e) override { m_active = pick(); m_active->press(e); }
+    void move(const PointerEvent& e) override { if (m_active) m_active->move(e); }
+    void release(const PointerEvent& e) override { if (m_active) m_active->release(e); }
+    void doubleClick(const PointerEvent& e) override { pick()->doubleClick(e); }
+    bool keyPress(QKeyEvent* k) override { return (m_active && m_active->busy() ? m_active : pick())->keyPress(k); }
+    void cancel() override { if (m_active) m_active->cancel(); }
+    bool hasUndoStep() const override { return pick()->hasUndoStep(); }
+    bool undoStep() override { return pick()->undoStep(); }
+    void paintOverlay(QPainter& p, const QTransform& t) override { (m_active && m_active->busy() ? m_active : pick())->paintOverlay(p, t); }
+private:
+    Tool* pick() {
+        const Layer* l = m_s->activeLayer();
+        bool layerMode = false;
+        if (l && (l->type == LayerType::Vector || l->type == LayerType::Text)) {
+            const auto it = l->tracks.find("transform.position");
+            layerMode = m_s->autoKey() || (it != l->tracks.end() && !it->keys.isEmpty());
+        }
+        return layerMode ? static_cast<Tool*>(&m_layer) : static_cast<Tool*>(&m_free);
+    }
+    const Tool* pick() const { return const_cast<AnimationAwareFreeTransform*>(this)->pick(); }
+    FreeTransformTool m_free;
+    LayerTransformTool m_layer;
+    Tool* m_active = nullptr;
+};
+
 // ============================================================ Unified Select (V)
 // One selection tool that covers three jobs, chosen by what is active and the modifier held:
 //  - drawing / raster / group layers: transforms the whole layer (keyframeable);
@@ -1692,7 +1725,7 @@ std::unique_ptr<Tool> createTool(ToolId id, EditorSession* s, CanvasView* c) {
     case ToolId::Eyedropper: return std::make_unique<EyedropperTool>(s, c);
     case ToolId::Hand: return std::make_unique<HandTool>(s, c);
     case ToolId::Zoom: return std::make_unique<ZoomTool>(s, c);
-    case ToolId::FreeTransform: return std::make_unique<FreeTransformTool>(s, c);
+    case ToolId::FreeTransform: return std::make_unique<AnimationAwareFreeTransform>(s, c);
     case ToolId::Text: return std::make_unique<TextTool>(s, c);
     case ToolId::LayerTransform: return std::make_unique<LayerTransformTool>(s, c);
     case ToolId::Mask: return std::make_unique<MaskTool>(s, c);

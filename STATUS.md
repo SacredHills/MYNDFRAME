@@ -459,3 +459,5 @@ Line/Rectangle/Ellipse/Polygon now paint into the current frame's drawing when a
 
 ## Select tool on vector/text layers while animating
 Dragging artwork with the Select tool now moves the layer (keyframing Position) when Auto-Key is on or the layer's Position already has keyframes; before, only Alt+drag did this and a plain drag silently edited the shape geometry on every frame. With Auto-Key off and no Position keys a plain drag still edits the shape; grabbing a visible point or holding Ctrl still edits geometry. Tested headlessly (drag makes keys, the shape travels between them); not hand-tested in the real window.
+
+Free Transform (Q) on a vector/text layer now also hands over to the layer transform while animating (Auto-Key on or Position already keyframed), so its box keyframes Position/Scale/Rotation; otherwise it still rewrites the shape geometry. Tested headlessly only.

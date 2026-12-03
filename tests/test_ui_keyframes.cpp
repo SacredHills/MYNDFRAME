@@ -471,6 +471,25 @@ private slots:
         QCOMPARE(b.pixelColor(350, 150), QColor(Qt::blue));                             // it travelled
     }
 
+    void freeTransformOnAVectorLayerKeyframesWhileAnimating() {
+        const QUuid v = s->addLayerAboveActive(LayerType::Vector, "V");
+        VectorShape e = VectorShape::makeEllipse(QRectF(200, 100, 100, 100));
+        e.fill.type = Paint::Solid; e.fill.color = Qt::blue;
+        doc->setShapes(v, {e}, "e");
+        s->setActiveLayer(v);
+        s->setSelectedShapes({doc->findLayer(v)->shapes[0].id});
+        s->setTool(ToolId::FreeTransform);
+        s->setAutoKey(true);
+        doc->setCurrentFrame(0);
+        drag({250, 150}, {290, 150});                       // inside the box: move
+        QVERIFY2(doc->findLayer(v)->tracks.contains("transform.position"), "Free Transform with Auto-Key on should keyframe the layer");
+        QCOMPARE(doc->findLayer(v)->shapes[0].nodes[0].pos, e.nodes[0].pos);
+        s->setAutoKey(false);
+        doc->findLayer(v)->tracks.clear();
+        drag({250, 150}, {270, 150});                       // not animating: edits the shape as before
+        QVERIFY(!doc->findLayer(v)->tracks.contains("transform.position"));
+    }
+
     void selectToolDragEditsTheShapeWhenNotAnimating() {
         const QUuid v = s->addLayerAboveActive(LayerType::Vector, "V");
         VectorShape e = VectorShape::makeEllipse(QRectF(200, 100, 100, 100));
