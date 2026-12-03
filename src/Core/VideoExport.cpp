@@ -69,10 +69,22 @@ QStringList buildArguments(const Preset& p, const VideoOptions& o, FrameRate com
     if (outFps.num != compFps.num || outFps.den != compFps.den) vf << QString("fps=%1/%2").arg(outFps.num).arg(outFps.den);
     const bool keepAlpha = p.alpha && o.transparent;
     const int crf = crfFor(p, o.quality);
-    if (p.id == "h264-mp4") a << "-c:v" << "libx264" << "-preset" << "medium" << "-crf" << QString::number(crf) << "-pix_fmt" << "yuv420p" << "-movflags" << "+faststart";
-    else if (p.id == "h265-mp4") a << "-c:v" << "libx265" << "-preset" << "medium" << "-crf" << QString::number(crf) << "-pix_fmt" << "yuv420p" << "-tag:v" << "hvc1" << "-movflags" << "+faststart";
-    else if (p.videoEncoder == "libvpx-vp9") {
-        a << "-c:v" << "libvpx-vp9" << "-b:v" << "0" << "-crf" << QString::number(crf) << "-row-mt" << "1" << "-pix_fmt" << (keepAlpha ? "yuva420p" : "yuv420p");
+    // Rate control: constant quality (CRF) by default, or an average bitrate when one was asked for.
+    const bool useRate = o.videoKbps > 0 && p.hasQuality;
+    const QString rate = QString("%1k").arg(o.videoKbps);
+    if (p.id == "h264-mp4") {
+        a << "-c:v" << "libx264" << "-preset" << "medium";
+        if (useRate) a << "-b:v" << rate << "-maxrate" << QString("%1k").arg(o.videoKbps * 3 / 2) << "-bufsize" << QString("%1k").arg(o.videoKbps * 2);
+        else a << "-crf" << QString::number(crf);
+        a << "-pix_fmt" << "yuv420p" << "-movflags" << "+faststart";
+    } else if (p.id == "h265-mp4") {
+        a << "-c:v" << "libx265" << "-preset" << "medium";
+        if (useRate) a << "-b:v" << rate; else a << "-crf" << QString::number(crf);
+        a << "-pix_fmt" << "yuv420p" << "-tag:v" << "hvc1" << "-movflags" << "+faststart";
+    } else if (p.videoEncoder == "libvpx-vp9") {
+        a << "-c:v" << "libvpx-vp9" << "-b:v" << (useRate ? rate : QString("0"));
+        if (!useRate) a << "-crf" << QString::number(crf);
+        a << "-row-mt" << "1" << "-pix_fmt" << (keepAlpha ? "yuva420p" : "yuv420p");
         if (keepAlpha) a << "-auto-alt-ref" << "0";
     }
     else if (p.id == "prores-mov") a << "-c:v" << "prores_ks" << "-profile:v" << "3" << "-vendor" << "apl0" << "-pix_fmt" << "yuv422p10le";
@@ -81,7 +93,7 @@ QStringList buildArguments(const Preset& p, const VideoOptions& o, FrameRate com
     if (!vf.isEmpty()) a << "-vf" << vf.join(',');
     if (withAudio) {
         a << "-c:a" << audioEncoderFor(p, info);
-        if (p.extension != "mov") a << "-b:a" << "192k";
+        if (p.extension != "mov") a << "-b:a" << QString("%1k").arg(std::clamp(o.audioKbps, 32, 512));
         a << "-ar" << "48000";
     } else {
         a << "-an";

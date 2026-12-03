@@ -1006,6 +1006,10 @@ void MainWindow::actExportAnimation() {
         for (const auto& pr : video::presets()) if (video::usable(pr, ffInfo)) { vids << &pr; fmt->addItem(pr.label); }
     auto* quality = new QSlider(Qt::Horizontal); quality->setRange(0, 100); quality->setValue(75);
     auto* withAudio = new QCheckBox(tr("Include the audio layers")); withAudio->setChecked(true);
+    auto* rateMode = new QComboBox; rateMode->addItems({tr("Constant quality"), tr("Target bitrate")});
+    auto* vKbps = new QSpinBox; vKbps->setRange(100, 200000); vKbps->setSingleStep(500); vKbps->setValue(8000); vKbps->setSuffix(" kbit/s");
+    auto* aKbps = new QComboBox; for (int k : {96, 128, 192, 256, 320}) aKbps->addItem(QString("%1 kbit/s").arg(k), k);
+    aKbps->setCurrentIndex(2);
     auto* first = new QSpinBox; auto* last = new QSpinBox;
     const int maxF = qMax(0, m_doc->durationFrames() - 1);
     for (auto* sp : {first, last}) sp->setRange(0, maxF);
@@ -1023,7 +1027,10 @@ void MainWindow::actExportAnimation() {
     form->addRow(tr("GIF loops:"), loops);
     form->addRow(QString(), alphaPass);
     form->addRow(QString(), depthPass);
+    form->addRow(tr("Video rate control:"), rateMode);
     form->addRow(tr("Video quality:"), quality);
+    form->addRow(tr("Video bitrate:"), vKbps);
+    form->addRow(tr("Audio bitrate:"), aKbps);
     form->addRow(QString(), withAudio);
     auto* note = new QLabel(vids.isEmpty()
         ? tr("Frames are numbered from the first one exported. Onion skin is never included. Video export (MP4, WebM, ProRes) needs ffmpeg, which is not bundled: "
@@ -1038,10 +1045,15 @@ void MainWindow::actExportAnimation() {
     auto syncFmt = [=](int i) {
         const video::Preset* vp = i >= 2 ? vids.value(i - 2) : nullptr;
         loops->setEnabled(i == 0); alphaPass->setEnabled(i == 1); depthPass->setEnabled(i == 1);
-        quality->setEnabled(vp && vp->hasQuality); withAudio->setEnabled(vp && vp->audio);
+        rateMode->setEnabled(vp && vp->hasQuality);
+        quality->setEnabled(vp && vp->hasQuality && rateMode->currentIndex() == 0);
+        vKbps->setEnabled(vp && vp->hasQuality && rateMode->currentIndex() == 1);
+        withAudio->setEnabled(vp && vp->audio); aKbps->setEnabled(vp && vp->audio && vp->extension != "mov" && withAudio->isChecked());
         transparent->setEnabled(i < 2 || (vp && vp->alpha));
     };
     connect(fmt, &QComboBox::currentIndexChanged, &dlg, syncFmt);
+    connect(rateMode, &QComboBox::currentIndexChanged, &dlg, [=] { syncFmt(fmt->currentIndex()); });
+    connect(withAudio, &QCheckBox::toggled, &dlg, [=] { syncFmt(fmt->currentIndex()); });
     syncFmt(0);
     if (dlg.exec() != QDialog::Accepted) return;
     if (last->value() < first->value()) { QMessageBox::warning(this, tr("Export Animation"), tr("The last frame comes before the first.")); return; }
@@ -1054,7 +1066,8 @@ void MainWindow::actExportAnimation() {
         video::VideoOptions vo;
         vo.ffmpegPath = settings::ffmpegPath(); vo.preset = vp->id;
         vo.firstFrame = first->value(); vo.lastFrame = last->value();
-        vo.quality = quality->value(); vo.includeAudio = withAudio->isChecked(); vo.transparent = transparent->isChecked() && vp->alpha;
+        vo.quality = quality->value();
+        vo.videoKbps = rateMode->currentIndex() == 1 ? vKbps->value() : 0; vo.audioKbps = aKbps->currentData().toInt(); vo.includeAudio = withAudio->isChecked(); vo.transparent = transparent->isChecked() && vp->alpha;
         QProgressDialog vprog(tr("Encoding video…"), tr("Cancel"), 0, vo.lastFrame - vo.firstFrame + 1, this);
         vprog.setWindowModality(Qt::WindowModal); vprog.setMinimumDuration(400);
         vo.progress = [&vprog](int done, int) { vprog.setValue(done); QApplication::processEvents(); return !vprog.wasCanceled(); };

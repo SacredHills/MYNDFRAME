@@ -29,6 +29,8 @@ struct VideoOptions {
     QString preset = "h264-mp4";
     int firstFrame = 0, lastFrame = 0;   // inclusive
     int quality = 75;                    // 0 (small) .. 100 (best); mapped to the encoder's CRF
+    int videoKbps = 0;                   // > 0: aim for this average video bitrate (kbit/s) instead of constant quality
+    int audioKbps = 192;                 // audio bitrate for AAC / Opus (ignored for PCM)
     int outWidth = 0, outHeight = 0;     // 0 = the composition size; odd sizes are rounded up to even for the chroma-subsampled codecs
     int fpsNum = 0, fpsDen = 1;          // 0 = the composition's frame rate
     bool includeAudio = true;            // mix the audio layers in (ignored when there is nothing audible)

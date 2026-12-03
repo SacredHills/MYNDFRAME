@@ -54,6 +54,25 @@ private slots:
         QVERIFY(b.contains("-an"));
         QVERIFY(!b.contains("-vf"));
     }
+    void bitrateModeArguments() {
+        ffmpeg::Info info; info.encoders = {"libx264", "libvpx-vp9", "aac", "libopus"};
+        video::VideoOptions o; o.videoKbps = 4000; o.audioKbps = 128;
+        const QStringList a = video::buildArguments(*video::findPreset("h264-mp4"), o, {24, 1}, QSize(32, 20), "/tmp/a.wav", "o.mp4", info);
+        QVERIFY(a.contains("4000k") && a.contains("128k") && !a.contains("-crf"));
+        const QStringList v = video::buildArguments(*video::findPreset("vp9-webm"), o, {24, 1}, QSize(32, 20), "", "o.webm", info);
+        QVERIFY(v.contains("4000k") && !v.contains("-crf"));
+        o.videoKbps = 0;
+        const QStringList c = video::buildArguments(*video::findPreset("h264-mp4"), o, {24, 1}, QSize(32, 20), "", "o.mp4", info);
+        QVERIFY(c.contains("-crf") && !c.contains("-b:v"));
+    }
+    void bitrateExportRuns() {
+        if (m_exe.isEmpty() || !m_info.encoders.contains("libx264")) QSKIP("ffmpeg with libx264 not available");
+        auto d = doc(12);
+        QTemporaryDir t;
+        video::VideoOptions o; o.lastFrame = 11; o.includeAudio = false; o.videoKbps = 2000;
+        QString err;
+        QVERIFY2(video::writeVideo(*d, t.filePath("b.mp4"), o, &err), qPrintable(err));
+    }
     void missingFfmpegReportsError() {
         auto d = doc();
         QTemporaryDir t;
