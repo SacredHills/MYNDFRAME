@@ -706,6 +706,69 @@ bool EditorSession::addShapePose(const QUuid& layer, int frame) {
     return true;
 }
 
+bool EditorSession::beginKeyedShapeEdit(const QUuid& layer, int frame) {
+    Layer* l = editableTracksLayer(this, layer);
+    if (m_keyedOpen || !l || !m_doc || l->type != LayerType::Vector || l->shapes.isEmpty() || frame < 0 || frame >= m_doc->durationFrames()) return false;
+    const PropertyDef* d = findPropertyDef("shape.morph");
+    if (!l->hasShapeTween() && frame == 0) return false;                       // frame 0 of a layer without a tween: the base shapes
+    if (l->hasShapeTween()) {                                                   // only the plain "pose i at 100 * i %" layout can be keyed this way
+        const PropertyTrack& trk = l->tracks["shape.morph"];
+        bool ok = trk.keys.size() == l->poseCount();
+        for (int i = 0; ok && i < trk.keys.size(); ++i) ok = std::abs(trk.keys[i].value.c[0] - 100.0 * i) < 1e-6;
+        if (!ok) { emit message(tr("This shape morph uses custom values, so its points cannot be keyed automatically. Use the shape poses in the Animation menu.")); return false; }
+        if (trk.indexOfKey(frame) < 0 && l->poseCount() >= 19) { emit message(tr("A shape can have at most 19 keyed poses.")); return false; }
+    }
+    const QSet<QUuid> sel = m_selected;
+    m_keyedIndex = m_doc->undoStack()->index();
+    m_doc->undoStack()->beginMacro(tr("Key Shape Points"));
+    if (!l->hasShapeTween()) {
+        PropertyTracks t = l->tracks;
+        PropertyTrack& trk = t["shape.morph"];
+        trk.base = PropValue::of(0);
+        trk.setKey(*d, 0, PropValue::of(0));
+        trk.setKey(*d, frame, PropValue::of(100));
+        m_doc->setShapeTween(layer, l->shapes, l->shapes, true, tr("Key Shape Points"));   // the end shape starts as a copy and is the one being edited
+        m_doc->editTracks(layer, t, tr("Shape Morph Keys"));
+    } else {
+        if (l->editingPose != 0) editShapePose(layer, 0);                     // work from the plain layout
+        const PropertyTrack& trk = l->tracks["shape.morph"];
+        const int at = trk.indexOfKey(frame);
+        if (at >= 0) {
+            if (at != 0) editShapePose(layer, at);
+        } else {
+            int k = 0;
+            while (k < trk.keys.size() && trk.keys[k].frame < frame) ++k;
+            QVector<ShapeList> poses = l->poses();
+            poses.insert(k, l->shapesAt(frame));                                // starts as the shape as it looks at this frame: nothing jumps
+            PropertyTracks t = l->tracks;
+            PropertyTrack& nt = t["shape.morph"];
+            for (int i = int(nt.keys.size()) - 1; i >= k; --i) nt.setKey(*d, nt.keys[i].frame, PropValue::of(100.0 * (i + 1)));
+            nt.setKey(*d, frame, PropValue::of(100.0 * k));
+            m_doc->setShapePoses(layer, poses, k, tr("Key Shape Points"));
+            m_doc->editTracks(layer, t, tr("Shape Morph Key"));
+        }
+    }
+    m_keyedOpen = true;
+    m_keyedBefore = l->shapes;
+    m_selected = sel;
+    emit selectionChanged();
+    return true;
+}
+
+void EditorSession::endKeyedShapeEdit(const QUuid& layer) {
+    if (!m_keyedOpen) return;
+    m_keyedOpen = false;
+    Layer* l = m_doc ? m_doc->findLayer(layer) : nullptr;
+    if (!l) { m_doc->undoStack()->endMacro(); return; }
+    const bool changed = l->shapes != m_keyedBefore;
+    const QSet<QUuid> sel = m_selected;
+    if (l->hasShapeTween() && l->editingPose != 0) editShapePose(layer, 0);   // back to normal viewing (the poses stay)
+    m_doc->undoStack()->endMacro();
+    if (!changed) while (m_doc->undoStack()->index() > m_keyedIndex) m_doc->undoStack()->undo();   // nothing was edited: no new key
+    m_selected = sel;
+    emit selectionChanged();
+}
+
 bool EditorSession::removeShapeTween(const QUuid& layer) {
     Layer* l = editableTracksLayer(this, layer);
     if (!l || !l->hasShapeTween()) return false;

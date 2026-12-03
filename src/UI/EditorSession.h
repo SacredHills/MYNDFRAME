@@ -182,6 +182,11 @@ public:
     bool addShapePose(const QUuid& layer, int frame);       // a new shape (copy of the last) that the morph reaches at `frame`; opens it for editing
     bool toggleEditEndShape(const QUuid& layer);           // switch between editing the start and the end shapes
     bool removeShapeTween(const QUuid& layer);              // keeps the start shapes   // removes the keys of those four properties in the span
+    // Keyframing points: with Auto-Key on, editing a vector layer's points at `frame` edits (creating it when needed) the shape pose that the morph
+    // reaches at that frame, so the points animate. begin... opens the pose for editing (false = nothing keyed: edit the shapes as usual);
+    // end... returns to normal and drops the new key again when nothing was changed. One undo step.
+    bool beginKeyedShapeEdit(const QUuid& layer, int frame);
+    void endKeyedShapeEdit(const QUuid& layer);
     bool deleteSelectedKeys();
     bool moveSelectedKeys(int deltaFrames);
     bool easeSelectedKeys(EasePreset preset, bool incoming = true, bool outgoing = true);
@@ -242,6 +247,7 @@ private:
     FrameClip m_clip;
     bool m_autoKey = false;
     QVector<KeyRef> m_keySel;
+    bool m_keyedOpen = false; int m_keyedIndex = 0; ShapeList m_keyedBefore;
     KeyClip m_keyClip;
     bool m_keyClipActive = false;
     Compositor::OnionSkin m_onion;

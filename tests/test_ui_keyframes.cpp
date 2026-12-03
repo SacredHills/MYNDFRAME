@@ -490,6 +490,60 @@ private slots:
         QVERIFY(!doc->findLayer(v)->tracks.contains("transform.position"));
     }
 
+    void autoKeyCtrlDragKeyframesPoints() {
+        const QUuid v = s->addLayerAboveActive(LayerType::Vector, "Shape");
+        Layer* vl = doc->findLayer(v);
+        ShapeList sl; sl.append(VectorShape::makeRect(QRectF(100, 100, 60, 60)));
+        sl[0].fill.color = Qt::red; sl[0].stroke.enabled = false;
+        doc->setShapes(v, sl, "add");
+        s->setActiveLayer(v);
+        s->setTool(ToolId::Select);
+        s->setAutoKey(true);
+        cv->actualPixels(); cv->panBy({0, 0}); QApplication::processEvents();
+        const QPointF corner = vl->shapes[0].nodes[1].pos;                   // top-right (160,100)
+        auto cornerAt = [&](int f) { return vl->shapesAt(f)[0].nodes[1].pos; };
+        const int base = doc->undoStack()->index();
+
+        // frame 0: no tween is needed; Ctrl+click without moving changes nothing and leaves nothing behind
+        doc->setCurrentFrame(10);
+        QTest::mouseClick(cv, Qt::LeftButton, Qt::ControlModifier, view(corner.x(), corner.y()));
+        QVERIFY(!vl->hasShapeTween());
+        QCOMPARE(doc->undoStack()->index(), base);
+
+        // frame 10: drag the point -> a tween appears, frame 0 keeps the old shape, frame 10 has the new one
+        drag(corner, corner + QPointF(80, 0), Qt::ControlModifier);
+        QVERIFY(vl->hasShapeTween());
+        QCOMPARE(vl->editingPose, 0);                                        // back to normal viewing afterwards
+        QCOMPARE(cornerAt(0), corner);
+        QVERIFY(QLineF(cornerAt(10), corner + QPointF(80, 0)).length() < 1.5);
+        QVERIFY(QLineF(cornerAt(5), corner + QPointF(40, 0)).length() < 1.5);   // halfway
+        QCOMPARE(doc->undoStack()->index(), base + 1);                       // one undo step for the whole gesture
+
+        // frame 20: another key -> keeps going from where the shape was
+        doc->setCurrentFrame(20);
+        QVERIFY(QLineF(cornerAt(20), corner + QPointF(80, 0)).length() < 1.5);
+        const QPointF at20 = cornerAt(20);
+        drag(at20, at20 + QPointF(0, 50), Qt::ControlModifier);
+        QCOMPARE(vl->poseCount(), 3);
+        QVERIFY(QLineF(cornerAt(20), at20 + QPointF(0, 50)).length() < 1.5);
+        QVERIFY(QLineF(cornerAt(10), corner + QPointF(80, 0)).length() < 1.5);   // frame 10 untouched
+
+        // frame 5, between the two existing keys: inserted without disturbing frame 0 or 10
+        doc->setCurrentFrame(5);
+        const QPointF at5 = cornerAt(5);
+        drag(at5, at5 + QPointF(0, -30), Qt::ControlModifier);
+        QCOMPARE(vl->poseCount(), 4);
+        QVERIFY(QLineF(cornerAt(5), at5 + QPointF(0, -30)).length() < 1.5);
+        QCOMPARE(cornerAt(0), corner);
+        QVERIFY(QLineF(cornerAt(10), corner + QPointF(80, 0)).length() < 1.5);
+        QVERIFY(QLineF(cornerAt(20), at20 + QPointF(0, 50)).length() < 1.5);
+
+        // undo takes the frame-5 key away again in one step
+        doc->undoStack()->undo();
+        QCOMPARE(vl->poseCount(), 3);
+        QVERIFY(QLineF(cornerAt(5), at5).length() < 1.5);
+    }
+
     void selectToolAltDragEditsTheShapeGeometry() {
         const QUuid v = s->addLayerAboveActive(LayerType::Vector, "V");
         VectorShape e = VectorShape::makeEllipse(QRectF(200, 100, 100, 100));

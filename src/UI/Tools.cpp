@@ -1172,7 +1172,10 @@ public:
         m_mapped = false;
         if (e.button == Qt::LeftButton && !e.alt() && !e.ctrl() && pathPress(e)) { m_active = nullptr; return; }
         if (!shapes) m_active = &m_layer;
-        else if (e.ctrl() && l->type == LayerType::Vector) { m_active = &m_direct; m_mapped = true; selectShapeUnderPoint(e); }   // Ctrl: individual points
+        else if (e.ctrl() && l->type == LayerType::Vector) {                                                                    // Ctrl: individual points
+            if (m_s->autoKey() && m_s->doc() && !l->props.locked && e.button == Qt::LeftButton && m_s->beginKeyedShapeEdit(l->id, m_s->doc()->currentFrame())) m_keyedLayer = l->id;
+            m_active = &m_direct; m_mapped = true; selectShapeUnderPoint(e);
+        }
         else if (e.alt()) { m_active = &m_select; m_mapped = true; }                                                           // Alt: move / marquee-select shapes inside the layer
         else {
             // Plain drag moves the whole layer (keyframed when Auto-Key is on or Position is animated). A click also selects the shape under it.
@@ -1191,6 +1194,7 @@ public:
     void release(const PointerEvent& e) override {
         if (m_pathDrag != PathNone) { pathDrag(e); m_pathDrag = PathNone; m_c->update(); return; }
         if (m_active) m_active->release(m_mapped ? local(e) : e);
+        endKeyed();
     }
     void doubleClick(const PointerEvent& e) override {
         const Layer* l = m_s->activeLayer();
@@ -1209,7 +1213,10 @@ public:
             return;
         }
         if (m_active) m_active->cancel();
+        endKeyed();
     }
+    void endKeyed() { if (!m_keyedLayer.isNull()) { m_s->endKeyedShapeEdit(m_keyedLayer); m_keyedLayer = QUuid(); } }
+    QUuid m_keyedLayer;
     bool keyPress(QKeyEvent* k) override {
         if (k->key() == Qt::Key_Escape && m_pathDrag != PathNone) { cancel(); return true; }
         if (m_active && m_active->busy()) return m_active->keyPress(k);
