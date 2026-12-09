@@ -13,7 +13,7 @@ create and animate things in the project you have open. You see every change liv
 
 ## What the AI can do
 `get_project`, `new_project`, `set_project`, `add_layer`, `set_layer`, `delete_layer`, `add_shape` (rectangle, ellipse, line, polygon, path;
-solid or gradient fill, stroke), `add_text`, `list_properties`, `set_property` (with keyframes), `render_frame` (it gets the picture back),
+solid or gradient fill, stroke), `add_text`, `paint` (pixel painting on raster/animation layers: brush strokes, soft ellipses, polygons, gradients, erase, smudge), `import_image` (a picture from the output folder onto a new raster layer), `list_properties`, `set_property` (with keyframes), `render_frame` (it gets the picture back),
 `export` (png, svg, gif, png sequence, mp4/webm/mov via ffmpeg), `save_project`, `undo`, `redo`.
 
 ## Safety

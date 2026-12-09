@@ -195,6 +195,77 @@ private slots:
         w.document()->undoStack()->clear(); w.document()->markSaved();
         w.close();
     }
+
+    void paintAndImportImage() {
+        QTemporaryDir out;
+        const QString oldDir = settings::mcpOutputDir();
+        settings::setMcpOutputDir(out.path());
+        for (const QString& n : WorkspaceManager::presetNames()) settings::removePresetLayout(n);
+        MainWindow w;
+        CompositionSettings cs; cs.width = 200; cs.height = 120; cs.durationFrames = 12; cs.fps = {24, 1}; cs.background = Qt::white;
+        w.newDocument(cs, false);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        Server srv;
+        registerMcpTools(srv, &w);
+        Document* doc = w.document();
+
+        // paint refuses vector layers
+        call(srv, "add_layer", {{"type", "vector"}, {"name", "V"}});
+        QVERIFY(call(srv, "paint", {{"ops", QJsonArray{QJsonObject{{"type", "clear"}}}}}).value("isError").toBool());
+        call(srv, "add_layer", {{"type", "raster"}, {"name", "Paint"}});
+        Layer* l = nullptr;
+        for (const auto& c : doc->root()->children) if (c->props.name == "Paint") l = c.get();
+        QVERIFY(l);
+
+        const QJsonArray ops{
+            QJsonObject{{"type", "gradient"}, {"from", QJsonArray{0, 0}}, {"to", QJsonArray{0, 120}},
+                        {"stops", QJsonArray{QJsonObject{{"offset", 0}, {"color", "#0000ff"}}, QJsonObject{{"offset", 1}, {"color", "#ff0000"}}}}},
+            QJsonObject{{"type", "ellipse"}, {"x", 100}, {"y", 60}, {"rx", 30}, {"ry", 20}, {"color", "#00ff00"}},
+            QJsonObject{{"type", "stroke"}, {"points", QJsonArray{QJsonArray{10, 10}, QJsonArray{60, 10}}}, {"color", "#ffffff"}, {"size", 8}, {"hardness", 1}},
+            QJsonObject{{"type", "polygon"}, {"points", QJsonArray{QJsonArray{150, 90}, QJsonArray{190, 90}, QJsonArray{170, 115}}}, {"color", "#ffff00"}},
+        };
+        const QJsonObject r = call(srv, "paint", {{"layer", "Paint"}, {"ops", ops}});
+        QVERIFY2(!r.value("isError").toBool(), qPrintable(textOf(r)));
+        QVERIFY(textOf(r).contains("4 ops"));
+        const QImage* img = &l->raster;
+        QVERIFY(qBlue(img->pixel(5, 3)) > 200 && qRed(img->pixel(5, 3)) < 40);              // gradient top is blue
+        QVERIFY(qRed(img->pixel(195, 100)) > 150);                                           // bottom is red-ish
+        QCOMPARE(QColor(img->pixel(100, 60)).green(), 255);                                  // ellipse centre
+        QVERIFY(qGreen(img->pixel(35, 10)) > 200 && qBlue(img->pixel(35, 10)) > 200);       // white stroke
+        QCOMPARE(QColor(img->pixel(170, 98)).red(), 255);                                    // yellow polygon
+
+        // feathered ellipse and erase
+        QVERIFY(!call(srv, "paint", {{"ops", QJsonArray{QJsonObject{{"type", "ellipse"}, {"x", 30}, {"y", 90}, {"rx", 20}, {"color", "#000000"}, {"feather", 1}}}}}).value("isError").toBool());
+        QVERIFY(QColor(img->pixel(30, 90)).value() < 20);
+        QVERIFY(!call(srv, "paint", {{"ops", QJsonArray{QJsonObject{{"type", "stroke"}, {"points", QJsonArray{QJsonArray{100, 60}}}, {"size", 30}, {"hardness", 1}, {"mode", "erase"}}}}}).value("isError").toBool());
+        QVERIFY(qAlpha(img->pixel(100, 60)) < 10);
+
+        // one call is one undo step; a bad op changes nothing
+        const QImage snapshot = *img;
+        QVERIFY(call(srv, "paint", {{"ops", QJsonArray{QJsonObject{{"type", "ellipse"}, {"x", 20}, {"y", 20}, {"rx", 10}, {"color", "#abcdef"}},
+                                                      QJsonObject{{"type", "bogus"}}}}}).value("isError").toBool());
+        QCOMPARE(*img, snapshot);
+        QVERIFY(call(srv, "paint", {{"ops", QJsonArray{QJsonObject{{"type", "stroke"}, {"points", QJsonArray{QJsonArray{1, 1}}}, {"color", "notacolor"}}}}}).value("isError").toBool());
+        QVERIFY(!call(srv, "paint", {{"ops", QJsonArray{QJsonObject{{"type", "ellipse"}, {"x", 20}, {"y", 20}, {"rx", 10}, {"color", "#123456"}}}}}).value("isError").toBool());
+        QVERIFY(*img != snapshot);
+        call(srv, "undo", {});
+        QCOMPARE(*img, snapshot);
+
+        // import_image: file must live in the output folder
+        QImage png(40, 30, QImage::Format_ARGB32); png.fill(QColor("#ff00ff"));
+        QVERIFY(png.save(out.filePath("pic.png")));
+        QVERIFY(call(srv, "import_image", {{"file", "../pic.png"}}).value("isError").toBool());
+        QVERIFY(call(srv, "import_image", {{"file", "missing.png"}}).value("isError").toBool());
+        const int layersBefore = int(doc->root()->children.size());
+        const QJsonObject imp = call(srv, "import_image", {{"file", "pic.png"}, {"name", "Pic"}});
+        QVERIFY2(!imp.value("isError").toBool(), qPrintable(textOf(imp)));
+        QCOMPARE(int(doc->root()->children.size()), layersBefore + 1);
+        QCOMPARE(doc->root()->children.back()->props.name, QString("Pic"));
+        settings::setMcpOutputDir(oldDir);
+        w.document()->undoStack()->clear(); w.document()->markSaved();
+        w.close();
+    }
 };
 
 QTEST_MAIN(TestMcp)

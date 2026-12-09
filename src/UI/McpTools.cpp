@@ -3,6 +3,11 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QImageReader>
+#include <QPainter>
+#include <QPainterPath>
+#include <QRadialGradient>
+#include <QLinearGradient>
 #include <QUndoStack>
 #include <cmath>
 #include <functional>
@@ -11,6 +16,7 @@
 #include "Core/Settings.h"
 #include "Core/SvgExport.h"
 #include "Core/VideoExport.h"
+#include "Drawing/BrushEngine.h"
 #include "Graphics/Compositor.h"
 #include "Scene/Document.h"
 #include "Scene/Property.h"
@@ -192,6 +198,166 @@ void registerMcpTools(mcp::Server& server, MainWindow* win) {
             const QString name = a.value("name").toString().trimmed().isEmpty() ? t + " layer" : a.value("name").toString();
             const QUuid id = C->s()->addLayerAboveActive(types[t], name);
             return json({{"id", id.toString(QUuid::WithoutBraces)}, {"name", name}});
+        });
+
+
+    add("paint", "Paints pixels on a raster or animation layer (the current frame's drawing for animation layers) with a real brush engine: soft/hard round brush strokes, "
+                 "feathered ellipses, polygons, gradients, erase and smudge. Everything in one call is one undo step. Build a painting by layering many strokes: big soft strokes for "
+                 "light and shadow first, then smaller ones for form, then fine ones (fur, highlights). Coordinates are canvas pixels. Colors: '#RRGGBB', '#RRGGBBAA' or CSS names. "
+                 "Ops (in 'ops', run in order): "
+                 "{type:'stroke', points:[[x,y],...] (at least 2, any number; a single point makes a dab), color, size (px diameter, default 20), opacity (0-1 stroke cap, default 1), "
+                 "flow (0-1, default 1), hardness (0-1, default 0.8), spacing (default 0.1), mode:'paint'|'erase'|'smudge'}; "
+                 "{type:'ellipse', x, y (center), rx, ry, rotation (deg), color, feather (0-1: 0 hard edge, 1 fully soft), opacity}; "
+                 "{type:'polygon', points:[[x,y],...], color, opacity, soften (px of blur-like edge feather, default 0)}; "
+                 "{type:'gradient', from:[x,y], to:[x,y], stops:[{offset,color},...], rect:[x,y,w,h] (default whole canvas)}; "
+                 "{type:'clear', rect:[x,y,w,h] (default whole layer)}.",
+        schema({{"layer", str("Raster or animation layer id or name (default: the active layer)")},
+                {"ops", QJsonObject{{"type", "array"}, {"description", "List of paint operations, see the tool description"}, {"items", QJsonObject{{"type", "object"}}}}}},
+               {"ops"}),
+        false, [C](const QJsonObject& a) {
+            QString err; Layer* l = C->layer(a, "layer", &err);
+            if (!l) return ToolResult::error(err);
+            if (!l->isPixelLayer()) return ToolResult::error("paint works on raster or animation layers. Create one with add_layer (type 'raster').");
+            if (l->props.locked) return ToolResult::error("The layer is locked.");
+            const QJsonArray ops = a.value("ops").toArray();
+            if (ops.isEmpty()) return ToolResult::error("ops must be a non-empty array.");
+            if (ops.size() > 2000) return ToolResult::error("At most 2000 ops per call; split the painting into several calls.");
+            QImage* img = C->doc()->editImage(l);
+            if (!img || img->isNull()) return ToolResult::error("The layer has no pixels to paint on.");
+            const QImage before = img->copy();
+            QRect dirty;
+            auto pointOf = [](const QJsonValue& v, QPointF* p) {
+                const QJsonArray pa = v.toArray();
+                if (pa.size() < 2) return false;
+                *p = QPointF(pa[0].toDouble(), pa[1].toDouble());
+                return true;
+            };
+            int done = 0;
+            for (int i = 0; i < ops.size(); ++i) {
+                const QJsonObject op = ops[i].toObject();
+                const QString type = op.value("type").toString();
+                QColor col(0, 0, 0);
+                if (op.contains("color") && !parseColor(op.value("color"), &col)) { *img = before; return ToolResult::error(QString("op %1: unknown color '%2'. %3").arg(i).arg(op.value("color").toString(), kColorDoc)); }
+                const double opacity = qBound(0.0, op.contains("opacity") ? op.value("opacity").toDouble() : 1.0, 1.0);
+                if (type == "stroke") {
+                    const QJsonArray pts = op.value("points").toArray();
+                    if (pts.isEmpty()) { *img = before; return ToolResult::error(QString("op %1: stroke needs points.").arg(i)); }
+                    BrushSettings bs;
+                    bs.size = qBound(0.5, op.contains("size") ? op.value("size").toDouble() : 20.0, 2000.0);
+                    bs.opacity = opacity;
+                    bs.flow = qBound(0.0, op.contains("flow") ? op.value("flow").toDouble() : 1.0, 1.0);
+                    bs.hardness = qBound(0.0, op.contains("hardness") ? op.value("hardness").toDouble() : 0.8, 1.0);
+                    bs.spacing = qBound(0.02, op.contains("spacing") ? op.value("spacing").toDouble() : 0.1, 1.0);
+                    bs.pressureSize = false;
+                    const QString m = op.value("mode").toString("paint");
+                    const BrushMode mode = m == "erase" ? BrushMode::Erase : m == "smudge" ? BrushMode::Smudge : BrushMode::Paint;
+                    BrushStroke st(img, bs, col, mode);
+                    QPointF p;
+                    bool first = true;
+                    for (const QJsonValue& v : pts) {
+                        if (!pointOf(v, &p)) { *img = before; return ToolResult::error(QString("op %1: points must be [x,y] pairs.").arg(i)); }
+                        if (first) { st.begin(p); first = false; } else st.addPoint(p);
+                    }
+                    if (pts.size() == 1) st.addPoint(p);
+                    st.end();
+                    dirty |= st.dirtyRect();
+                } else if (type == "ellipse") {
+                    const double rx = op.value("rx").toDouble(), ry = op.contains("ry") ? op.value("ry").toDouble() : rx;
+                    if (rx <= 0 || ry <= 0) { *img = before; return ToolResult::error(QString("op %1: ellipse needs rx and ry > 0.").arg(i)); }
+                    const double feather = qBound(0.0, op.value("feather").toDouble(0.0), 1.0);
+                    const QPointF c(op.value("x").toDouble(), op.value("y").toDouble());
+                    QColor c0 = col; c0.setAlphaF(col.alphaF() * opacity);
+                    QColor c1 = c0; c1.setAlpha(0);
+                    QPainter p(img);
+                    p.setRenderHint(QPainter::Antialiasing);
+                    p.translate(c); p.rotate(op.value("rotation").toDouble()); p.scale(1.0, ry / rx);
+                    QRadialGradient g(QPointF(0, 0), rx);
+                    g.setColorAt(0, c0);
+                    g.setColorAt(qBound(0.0, 1.0 - feather, 0.999), c0);
+                    g.setColorAt(1, feather > 0 ? c1 : c0);
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(feather > 0 ? QBrush(g) : QBrush(c0));
+                    p.drawEllipse(QPointF(0, 0), rx, rx);
+                    p.end();
+                    const double r = qMax(rx, ry) * 1.05 + 3;
+                    dirty |= QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r).toAlignedRect();
+                } else if (type == "polygon") {
+                    const QJsonArray pts = op.value("points").toArray();
+                    QPolygonF poly; QPointF p;
+                    for (const QJsonValue& v : pts) {
+                        if (!pointOf(v, &p)) { *img = before; return ToolResult::error(QString("op %1: points must be [x,y] pairs.").arg(i)); }
+                        poly << p;
+                    }
+                    if (poly.size() < 3) { *img = before; return ToolResult::error(QString("op %1: polygon needs at least 3 points.").arg(i)); }
+                    QColor c0 = col; c0.setAlphaF(col.alphaF() * opacity);
+                    const double soften = qBound(0.0, op.value("soften").toDouble(0.0), 200.0);
+                    QPainterPath path; path.addPolygon(poly); path.closeSubpath();
+                    const QRect box = path.boundingRect().toAlignedRect().adjusted(-int(soften) - 3, -int(soften) - 3, int(soften) + 3, int(soften) + 3).intersected(img->rect());
+                    if (soften > 0.5 && !box.isEmpty()) {
+                        // Paint the shape on a scratch layer, blur it by box-scaling, then composite: a cheap feathered edge.
+                        QImage tmp(box.size(), QImage::Format_ARGB32_Premultiplied); tmp.fill(Qt::transparent);
+                        { QPainter tp(&tmp); tp.setRenderHint(QPainter::Antialiasing); tp.translate(-box.topLeft()); tp.setPen(Qt::NoPen); tp.setBrush(c0); tp.drawPath(path); }
+                        const double f = qMax(1.0, soften);
+                        const QSize small(qMax(1, int(box.width() / f)), qMax(1, int(box.height() / f)));
+                        QImage blur = tmp.scaled(small, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).scaled(box.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                        QPainter ip(img); ip.drawImage(box.topLeft(), blur);
+                    } else {
+                        QPainter ip(img); ip.setRenderHint(QPainter::Antialiasing); ip.setPen(Qt::NoPen); ip.setBrush(c0); ip.drawPath(path);
+                    }
+                    dirty |= box;
+                } else if (type == "gradient") {
+                    QPointF f, t;
+                    if (!pointOf(op.value("from"), &f) || !pointOf(op.value("to"), &t)) { *img = before; return ToolResult::error(QString("op %1: gradient needs from [x,y] and to [x,y].").arg(i)); }
+                    QLinearGradient g(f, t);
+                    const QJsonArray stops = op.value("stops").toArray();
+                    if (stops.size() < 2) { *img = before; return ToolResult::error(QString("op %1: gradient needs at least 2 stops.").arg(i)); }
+                    for (const QJsonValue& sv : stops) {
+                        QColor sc;
+                        if (!parseColor(sv.toObject().value("color"), &sc)) { *img = before; return ToolResult::error(QString("op %1: bad gradient stop color. %2").arg(i).arg(kColorDoc)); }
+                        sc.setAlphaF(sc.alphaF() * opacity);
+                        g.setColorAt(qBound(0.0, sv.toObject().value("offset").toDouble(), 1.0), sc);
+                    }
+                    QRect r = img->rect();
+                    const QJsonArray ra = op.value("rect").toArray();
+                    if (ra.size() == 4) r = QRect(int(ra[0].toDouble()), int(ra[1].toDouble()), int(ra[2].toDouble()), int(ra[3].toDouble())).intersected(img->rect());
+                    QPainter p(img); p.setPen(Qt::NoPen); p.setBrush(g); p.drawRect(r); p.end();
+                    dirty |= r;
+                } else if (type == "clear") {
+                    QRect r = img->rect();
+                    const QJsonArray ra = op.value("rect").toArray();
+                    if (ra.size() == 4) r = QRect(int(ra[0].toDouble()), int(ra[1].toDouble()), int(ra[2].toDouble()), int(ra[3].toDouble())).intersected(img->rect());
+                    QPainter p(img); p.setCompositionMode(QPainter::CompositionMode_Clear); p.fillRect(r, Qt::transparent); p.end();
+                    dirty |= r;
+                } else {
+                    *img = before;
+                    return ToolResult::error(QString("op %1: unknown type '%2' (stroke, ellipse, polygon, gradient, clear).").arg(i).arg(type));
+                }
+                ++done;
+            }
+            dirty = dirty.intersected(img->rect());
+            if (!dirty.isEmpty()) {
+                C->doc()->commitRasterPatch(l->id, dirty, before, QObject::tr("Paint"));
+                C->doc()->emitContentChanged(dirty);
+            }
+            return ToolResult::text(QString("Painted %1 ops on '%2'.").arg(done).arg(l->props.name));
+        });
+
+    add("import_image", "Puts an image file (PNG/JPG/WebP/BMP) on a new raster layer above the active layer; it is scaled down to fit the canvas and centered. "
+                        "The file must be inside the MyndFrame AI output folder (give just its file name).",
+        schema({{"file", str("File name inside the AI output folder")}, {"name", str("Layer name (default: the file name)")}}, {"file"}),
+        false, [C](const QJsonObject& a) {
+            if (!C->doc()) return noProject();
+            QString perr;
+            const QString path = mcpSafeOutputPath(settings::mcpOutputDir(), a.value("file").toString(), &perr);
+            if (path.isEmpty()) return ToolResult::error(perr);
+            if (!QFileInfo::exists(path)) return ToolResult::error("No such file in the AI output folder: " + a.value("file").toString());
+            QImageReader rd(path); rd.setAutoTransform(true);
+            const QImage im = rd.read();
+            if (im.isNull()) return ToolResult::error("Cannot read that image: " + rd.errorString());
+            const QString name = a.value("name").toString().trimmed().isEmpty() ? QFileInfo(path).completeBaseName() : a.value("name").toString();
+            const QUuid id = C->doc()->addImageLayer(im.convertToFormat(QImage::Format_ARGB32_Premultiplied), name);
+            C->s()->setActiveLayer(id);
+            return json({{"id", id.toString(QUuid::WithoutBraces)}, {"name", name}, {"width", im.width()}, {"height", im.height()}});
         });
 
     add("set_layer", "Renames a layer, shows/hides or locks it, sets its opacity, or makes it the active layer.",
