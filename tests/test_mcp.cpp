@@ -238,7 +238,7 @@ private slots:
         // feathered ellipse and erase
         QVERIFY(!call(srv, "paint", {{"ops", QJsonArray{QJsonObject{{"type", "ellipse"}, {"x", 30}, {"y", 90}, {"rx", 20}, {"color", "#000000"}, {"feather", 1}}}}}).value("isError").toBool());
         QVERIFY(QColor(img->pixel(30, 90)).value() < 20);
-        QVERIFY(!call(srv, "paint", {{"ops", QJsonArray{QJsonObject{{"type", "stroke"}, {"points", QJsonArray{QJsonArray{100, 60}}}, {"size", 30}, {"hardness", 1}, {"mode", "erase"}}}}}).value("isError").toBool());
+        QVERIFY(!call(srv, "paint", {{"ops", QJsonArray{QJsonObject{{"type", "stroke"}, {"points", QJsonArray{QJsonValue(QJsonArray{100, 60})}}, {"size", 30}, {"hardness", 1}, {"mode", "erase"}}}}}).value("isError").toBool());
         QVERIFY(qAlpha(img->pixel(100, 60)) < 10);
 
         // one call is one undo step; a bad op changes nothing
@@ -246,7 +246,7 @@ private slots:
         QVERIFY(call(srv, "paint", {{"ops", QJsonArray{QJsonObject{{"type", "ellipse"}, {"x", 20}, {"y", 20}, {"rx", 10}, {"color", "#abcdef"}},
                                                       QJsonObject{{"type", "bogus"}}}}}).value("isError").toBool());
         QCOMPARE(*img, snapshot);
-        QVERIFY(call(srv, "paint", {{"ops", QJsonArray{QJsonObject{{"type", "stroke"}, {"points", QJsonArray{QJsonArray{1, 1}}}, {"color", "notacolor"}}}}}).value("isError").toBool());
+        QVERIFY(call(srv, "paint", {{"ops", QJsonArray{QJsonObject{{"type", "stroke"}, {"points", QJsonArray{QJsonValue(QJsonArray{1, 1})}}, {"color", "notacolor"}}}}}).value("isError").toBool());
         QVERIFY(!call(srv, "paint", {{"ops", QJsonArray{QJsonObject{{"type", "ellipse"}, {"x", 20}, {"y", 20}, {"rx", 10}, {"color", "#123456"}}}}}).value("isError").toBool());
         QVERIFY(*img != snapshot);
         call(srv, "undo", {});
