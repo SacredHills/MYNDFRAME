@@ -266,6 +266,63 @@ private slots:
         w.document()->undoStack()->clear(); w.document()->markSaved();
         w.close();
     }
+
+    void scatterAndGrainMakeTexture() {
+        QTemporaryDir out;
+        const QString oldDir = settings::mcpOutputDir();
+        settings::setMcpOutputDir(out.path());
+        for (const QString& n : WorkspaceManager::presetNames()) settings::removePresetLayout(n);
+        MainWindow w;
+        CompositionSettings cs; cs.width = 300; cs.height = 200; cs.durationFrames = 4; cs.fps = {24, 1}; cs.background = Qt::white;
+        w.newDocument(cs, false);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        Server srv;
+        registerMcpTools(srv, &w);
+        call(srv, "add_layer", {{"type", "raster"}, {"name", "P"}});
+        Layer* l = w.document()->root()->children.back().get();
+        const QJsonObject region{{"shape", "ellipse"}, {"x", 150}, {"y", 100}, {"rx", 80}, {"ry", 60}};
+        const QJsonObject sc{{"type", "scatter"}, {"region", region}, {"count", 800}, {"colors", QJsonArray{"#e8b055", "#a8671f", "#fad88a"}},
+                             {"length", QJsonArray{10, 20}}, {"size", QJsonArray{2, 4}}, {"direction", "radial"}, {"seed", 3}};
+        const QJsonObject r = call(srv, "paint", {{"ops", QJsonArray{sc}}});
+        QVERIFY2(!r.value("isError").toBool(), qPrintable(textOf(r)));
+        int inside = 0, outside = 0, distinct = 0;
+        QSet<QRgb> seen;
+        for (int y = 0; y < 200; ++y) for (int x = 0; x < 300; ++x) {
+            if (qAlpha(l->raster.pixel(x, y)) == 0) continue;
+            const double dx = (x - 150) / 95.0, dy = (y - 100) / 75.0;   // hairs may stick out a little at the edge, never far
+            if (dx * dx + dy * dy <= 1.0) ++inside; else ++outside;
+            seen.insert(l->raster.pixel(x, y));
+        }
+        distinct = seen.size();
+        QVERIFY(inside > 3000);
+        QCOMPARE(outside, 0);          // hairs are clipped to the region
+        QVERIFY(distinct > 30);        // varied colors
+        // same seed = same picture
+        const QImage first = l->raster;
+        call(srv, "paint", {{"ops", QJsonArray{QJsonObject{{"type", "clear"}}}}});
+        call(srv, "paint", {{"ops", QJsonArray{sc}}});
+        QCOMPARE(l->raster, first);
+        // falloff fades the patch out toward its edge: the rim is lighter than the middle
+        call(srv, "paint", {{"ops", QJsonArray{QJsonObject{{"type", "clear"}}}}});
+        QJsonObject soft = sc; soft["falloff"] = 1.0; soft["count"] = 350; soft["colors"] = QJsonArray{"#000000"}; soft["opacity"] = QJsonArray{1, 1};
+        QVERIFY(!call(srv, "paint", {{"ops", QJsonArray{soft}}}).value("isError").toBool());
+        auto meanAlpha = [&](int cx, int cy, int r) { double a = 0; int n = 0; for (int y = cy - r; y <= cy + r; ++y) for (int x = cx - r; x <= cx + r; ++x) { a += qAlpha(l->raster.pixel(x, y)); ++n; } return a / n; };
+        QVERIFY(meanAlpha(150 + 30, 100, 10) > meanAlpha(150 + 62, 100, 8) + 30);
+        call(srv, "paint", {{"ops", QJsonArray{QJsonObject{{"type", "clear"}}}}});
+        call(srv, "paint", {{"ops", QJsonArray{sc}}});
+        // grain changes colors but not coverage
+        const QImage beforeGrain = l->raster;
+        QVERIFY(!call(srv, "paint", {{"ops", QJsonArray{QJsonObject{{"type", "grain"}, {"amount", 0.2}}}}}).value("isError").toBool());
+        QVERIFY(l->raster != beforeGrain);
+        for (int y = 0; y < 200; y += 7) for (int x = 0; x < 300; x += 5) QCOMPARE(qAlpha(l->raster.pixel(x, y)), qAlpha(beforeGrain.pixel(x, y)));
+        // errors
+        QVERIFY(call(srv, "paint", {{"ops", QJsonArray{QJsonObject{{"type", "scatter"}, {"region", QJsonObject{{"shape", "star"}}}}}}}).value("isError").toBool());
+        if (qEnvironmentVariableIsSet("MYND_DUMP")) l->raster.save(qEnvironmentVariable("MYND_DUMP"));
+        settings::setMcpOutputDir(oldDir);
+        w.document()->undoStack()->clear(); w.document()->markSaved();
+        w.close();
+    }
 };
 
 QTEST_MAIN(TestMcp)

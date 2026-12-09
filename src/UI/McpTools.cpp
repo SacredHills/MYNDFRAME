@@ -10,6 +10,7 @@
 #include <QLinearGradient>
 #include <QUndoStack>
 #include <cmath>
+#include <random>
 #include <functional>
 
 #include "Core/Exporter.h"
@@ -210,7 +211,7 @@ void registerMcpTools(mcp::Server& server, MainWindow* win) {
                  "{type:'ellipse', x, y (center), rx, ry, rotation (deg), color, feather (0-1: 0 hard edge, 1 fully soft), opacity}; "
                  "{type:'polygon', points:[[x,y],...], color, opacity, soften (px of blur-like edge feather, default 0)}; "
                  "{type:'gradient', from:[x,y], to:[x,y], stops:[{offset,color},...], rect:[x,y,w,h] (default whole canvas)}; "
-                 "{type:'clear', rect:[x,y,w,h] (default whole layer)}.",
+                 "{type:'clear', rect:[x,y,w,h] (default whole layer)}; {type:'scatter', region:{shape:'ellipse', x,y,rx,ry,rotation}|{shape:'polygon', points}|{shape:'rect', x,y,w,h} (default whole canvas; hairs are clipped to it), count (1-30000, default 500), colors:[...] (each hair picks one), color_jitter (0-1 brightness variation, default 0.08), length:[min,max] px, size:[min,max] px (width at the root), opacity:[min,max], direction: degrees (0 = right, 90 = down) | 'radial' (outward from center) | 'tangent', center:[x,y] (for radial/tangent, default region center), angle_jitter (deg, default 15), curve (px of bend), taper (default true), falloff (0-1: hairs fade out over this fraction of the ellipse/rect region's radius, so patches blend in without a hard edge), seed}: the way to get a real painted/furry texture: hundreds to thousands of tapered hairs in a few calls; {type:'grain', amount (0-0.5, default 0.06), rect:[x,y,w,h], seed}: pixel-level noise on everything already painted.",
         schema({{"layer", str("Raster or animation layer id or name (default: the active layer)")},
                 {"ops", QJsonObject{{"type", "array"}, {"description", "List of paint operations, see the tool description"}, {"items", QJsonObject{{"type", "object"}}}}}},
                {"ops"}),
@@ -321,6 +322,118 @@ void registerMcpTools(mcp::Server& server, MainWindow* win) {
                     const QJsonArray ra = op.value("rect").toArray();
                     if (ra.size() == 4) r = QRect(int(ra[0].toDouble()), int(ra[1].toDouble()), int(ra[2].toDouble()), int(ra[3].toDouble())).intersected(img->rect());
                     QPainter p(img); p.setPen(Qt::NoPen); p.setBrush(g); p.drawRect(r); p.end();
+                    dirty |= r;
+                } else if (type == "scatter") {
+                    // Thousands of tapered hairs / brush flecks inside a region, following a direction field.
+                    const QJsonObject reg = op.value("region").toObject();
+                    QPainterPath clip; QRectF bb(img->rect());
+                    const QString rs = reg.value("shape").toString();
+                    if (rs == "ellipse") {
+                        QPainterPath ep; ep.addEllipse(QPointF(reg.value("x").toDouble(), reg.value("y").toDouble()), reg.value("rx").toDouble(), reg.value("ry").toDouble());
+                        QTransform tr; tr.translate(reg.value("x").toDouble(), reg.value("y").toDouble()); tr.rotate(reg.value("rotation").toDouble()); tr.translate(-reg.value("x").toDouble(), -reg.value("y").toDouble());
+                        clip = tr.map(ep); bb = clip.boundingRect();
+                    } else if (rs == "polygon") {
+                        QPolygonF poly; QPointF pp;
+                        for (const QJsonValue& v : reg.value("points").toArray()) { if (!pointOf(v, &pp)) { *img = before; return ToolResult::error(QString("op %1: region points must be [x,y] pairs.").arg(i)); } poly << pp; }
+                        if (poly.size() < 3) { *img = before; return ToolResult::error(QString("op %1: region polygon needs at least 3 points.").arg(i)); }
+                        clip.addPolygon(poly); clip.closeSubpath(); bb = clip.boundingRect();
+                    } else if (rs == "rect") {
+                        clip.addRect(reg.value("x").toDouble(), reg.value("y").toDouble(), reg.value("w").toDouble(), reg.value("h").toDouble()); bb = clip.boundingRect();
+                    } else if (!reg.isEmpty()) { *img = before; return ToolResult::error(QString("op %1: region.shape must be ellipse, polygon or rect.").arg(i)); }
+                    else clip.addRect(QRectF(img->rect()));
+                    const int count = qBound(1, op.value("count").toInt(500), 30000);
+                    QVector<QColor> palette;
+                    for (const QJsonValue& cv : op.value("colors").toArray()) { QColor pc; if (!parseColor(cv, &pc)) { *img = before; return ToolResult::error(QString("op %1: bad color in colors. %2").arg(i).arg(kColorDoc)); } palette << pc; }
+                    if (palette.isEmpty()) palette << col;
+                    auto range = [&](const char* key, double lo, double hi, double* a, double* b) {
+                        const QJsonValue v = op.value(key);
+                        if (v.isArray() && v.toArray().size() >= 2) { *a = v.toArray()[0].toDouble(); *b = v.toArray()[1].toDouble(); }
+                        else if (v.isDouble()) { *a = *b = v.toDouble(); } else { *a = lo; *b = hi; }
+                        if (*b < *a) std::swap(*a, *b);
+                    };
+                    double l0, l1, s0, s1, o0, o1;
+                    range("length", 20, 40, &l0, &l1); range("size", 2, 5, &s0, &s1); range("opacity", 0.4, 0.8, &o0, &o1);
+                    l0 = qBound(1.0, l0, 600.0); l1 = qBound(l0, l1, 600.0); s0 = qBound(0.5, s0, 200.0); s1 = qBound(s0, s1, 200.0);
+                    o0 = qBound(0.0, o0, 1.0); o1 = qBound(o0, o1, 1.0);
+                    const double jitter = qBound(0.0, op.value("color_jitter").toDouble(0.08), 1.0);
+                    const double angJit = op.value("angle_jitter").toDouble(15.0);
+                    const double curve = op.value("curve").toDouble(0.0);
+                    const bool taper = op.value("taper").toBool(true);
+                    const double falloff = qBound(0.0, op.value("falloff").toDouble(0.0), 1.0);
+                    const QJsonValue dirv = op.value("direction");
+                    const QString dirs = dirv.isString() ? dirv.toString() : QString();
+                    const double dirDeg = dirv.isDouble() ? dirv.toDouble() : 90.0;   // 90 = down (canvas y grows downwards)
+                    const QPointF cen(op.contains("center") ? op.value("center").toArray().at(0).toDouble() : bb.center().x(), op.contains("center") ? op.value("center").toArray().at(1).toDouble() : bb.center().y());
+                    std::mt19937 rng(uint32_t(op.value("seed").toInt(1)));
+                    auto U = [&](double lo, double hi) { return std::uniform_real_distribution<double>(lo, hi)(rng); };
+                    QPainter p(img);
+                    p.setRenderHint(QPainter::Antialiasing);
+                    p.setClipPath(clip);
+                    p.setPen(Qt::NoPen);
+                    for (int k = 0; k < count; ++k) {
+                        QPointF st;
+                        int tries = 0;
+                        do { st = QPointF(U(bb.left(), bb.right()), U(bb.top(), bb.bottom())); } while (!clip.contains(st) && ++tries < 20);
+                        if (tries >= 20) continue;
+                        double ang;
+                        if (dirs == "radial") ang = std::atan2(st.y() - cen.y(), st.x() - cen.x());
+                        else if (dirs == "tangent") ang = std::atan2(st.y() - cen.y(), st.x() - cen.x()) + M_PI / 2;
+                        else ang = dirDeg * M_PI / 180.0;
+                        ang += U(-angJit, angJit) * M_PI / 180.0;
+                        const double L = U(l0, l1), W = U(s0, s1);
+                        const double bend = U(-curve, curve);
+                        const QPointF d(std::cos(ang), std::sin(ang)), nrm(-d.y(), d.x());
+                        constexpr int N = 5;
+                        QPointF pts[N]; double wd[N];
+                        for (int j = 0; j < N; ++j) {
+                            const double t = double(j) / (N - 1);
+                            pts[j] = st + d * (L * t) + nrm * (bend * 4 * t * (1 - t));
+                            wd[j] = taper ? W * std::sin(M_PI * (0.12 + 0.88 * (1 - t))) * 0.5 + 0.15 : W * 0.5;   // fat at the root, thin at the tip
+                        }
+                        QPolygonF poly;
+                        for (int j = 0; j < N; ++j) { const double t = double(j) / (N - 1); const QPointF nn = nrm; (void)t; poly << pts[j] + nn * wd[j]; }
+                        for (int j = N - 1; j >= 0; --j) poly << pts[j] - nrm * wd[j];
+                        QColor c = palette[std::uniform_int_distribution<int>(0, int(palette.size()) - 1)(rng)];
+                        if (jitter > 0) { const double f = 1.0 + U(-jitter, jitter); c = QColor::fromRgbF(qBound(0.0, c.redF() * f, 1.0), qBound(0.0, c.greenF() * f, 1.0), qBound(0.0, c.blueF() * f, 1.0), c.alphaF()); }
+                        double edgeW = 1.0;
+                        if (falloff > 0 && (rs == "ellipse" || rs == "rect")) {
+                            double rn;   // 0 at the centre, 1 at the edge
+                            if (rs == "ellipse") {
+                                QTransform tr; tr.translate(reg.value("x").toDouble(), reg.value("y").toDouble()); tr.rotate(-reg.value("rotation").toDouble());
+                                const QPointF q = tr.inverted().map(st); const double ax = reg.value("rx").toDouble(), ay = reg.value("ry").toDouble();
+                                rn = std::sqrt((q.x() * q.x()) / (ax * ax) + (q.y() * q.y()) / (ay * ay));
+                            } else {
+                                const double dx = qMin(st.x() - bb.left(), bb.right() - st.x()) / (bb.width() * 0.5), dy = qMin(st.y() - bb.top(), bb.bottom() - st.y()) / (bb.height() * 0.5);
+                                rn = 1.0 - qMin(dx, dy);
+                            }
+                            edgeW = qBound(0.0, (1.0 - rn) / falloff, 1.0);
+                            edgeW = edgeW * edgeW * (3 - 2 * edgeW);
+                            if (edgeW < 0.02) continue;
+                        }
+                        c.setAlphaF(c.alphaF() * U(o0, o1) * edgeW);
+                        p.setBrush(c);
+                        p.drawPolygon(poly);
+                    }
+                    p.end();
+                    dirty |= bb.adjusted(-l1, -l1, l1, l1).toAlignedRect();
+                } else if (type == "grain") {
+                    // Pixel-level texture: random light/dark variation on every painted pixel (keeps alpha).
+                    QRect r = img->rect();
+                    const QJsonArray ra = op.value("rect").toArray();
+                    if (ra.size() == 4) r = QRect(int(ra[0].toDouble()), int(ra[1].toDouble()), int(ra[2].toDouble()), int(ra[3].toDouble())).intersected(img->rect());
+                    const double amount = qBound(0.0, op.contains("amount") ? op.value("amount").toDouble() : 0.06, 0.5);
+                    std::mt19937 rng(uint32_t(op.value("seed").toInt(1)));
+                    std::uniform_real_distribution<double> u(-amount, amount);
+                    for (int y = r.top(); y <= r.bottom(); ++y) {
+                        QRgb* line = reinterpret_cast<QRgb*>(img->scanLine(y));
+                        for (int x = r.left(); x <= r.right(); ++x) {
+                            const QRgb px = line[x];
+                            const int a = qAlpha(px);
+                            if (a == 0) continue;
+                            const double f = 1.0 + u(rng);
+                            line[x] = qRgba(qBound(0, int(qRed(px) * f), a), qBound(0, int(qGreen(px) * f), a), qBound(0, int(qBlue(px) * f), a), a);   // premultiplied
+                        }
+                    }
                     dirty |= r;
                 } else if (type == "clear") {
                     QRect r = img->rect();
