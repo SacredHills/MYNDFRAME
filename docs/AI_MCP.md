@@ -1,0 +1,25 @@
+# Connecting an AI app to MyndFrame (MCP)
+
+MyndFrame can act as an [MCP](https://modelcontextprotocol.io) server, so an AI app (Claude Desktop, Claude Code, or any MCP client) can
+create and animate things in the project you have open. You see every change live and can undo it.
+
+## Switch it on
+1. MyndFrame > Edit > Preferences > **Let AI apps on this computer control MyndFrame**. Press OK.
+2. Press **Copy connection settings** and paste them into your AI app's MCP configuration.
+   - Apps that start MCP servers as programs (Claude Desktop): use the `command` entry. It points at `myndframe-mcp` next to the app.
+     MyndFrame must be running; the helper only forwards to it.
+   - Apps that connect to a URL: `http://127.0.0.1:39281/mcp` with the header `Authorization: Bearer <token>`.
+3. Ask the AI for something: "Make a 2-second animation of a red ball bouncing, and render a frame to check it."
+
+## What the AI can do
+`get_project`, `new_project`, `set_project`, `add_layer`, `set_layer`, `delete_layer`, `add_shape` (rectangle, ellipse, line, polygon, path;
+solid or gradient fill, stroke), `add_text`, `list_properties`, `set_property` (with keyframes), `render_frame` (it gets the picture back),
+`export` (png, svg, gif, png sequence, mp4/webm/mov via ffmpeg), `save_project`, `undo`, `redo`.
+
+## Safety
+- Off by default. Listens on 127.0.0.1 only; requests need the access token; requests from web pages (wrong Host/Origin) are refused.
+- A connected app can change the open project (undoable) and write files **only** into the AI output folder
+  (Preferences; default Documents/MyndFrame/AI). It cannot read your files or write elsewhere.
+- `new_project` refuses to replace a project that has unsaved changes unless the AI sets `replace_current` (ask it to check with you first).
+- The token is a secret: "New access token" in Preferences invalidates the old one.
+- Long exports (video) block the MyndFrame window until they finish.

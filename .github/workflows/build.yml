@@ -60,6 +60,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist/MyndFrame | Out-Null
           Copy-Item build/myndframe.exe dist/MyndFrame/
+          Copy-Item build/myndframe-mcp.exe dist/MyndFrame/
           Copy-Item (Get-ChildItem -Recurse build -Filter 'qtadvanceddocking*.dll' | Select-Object -First 1).FullName dist/MyndFrame/
           New-Item -ItemType Directory -Force dist/MyndFrame/licenses | Out-Null
           Copy-Item build/_deps/qtads-src/LICENSE dist/MyndFrame/licenses/QtAdvancedDockingSystem-LICENSE.txt

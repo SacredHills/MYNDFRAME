@@ -1,0 +1,441 @@
+#include "UI/McpTools.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QUndoStack>
+#include <cmath>
+#include <functional>
+
+#include "Core/Exporter.h"
+#include "Core/Settings.h"
+#include "Core/SvgExport.h"
+#include "Core/VideoExport.h"
+#include "Graphics/Compositor.h"
+#include "Scene/Document.h"
+#include "Scene/Property.h"
+#include "Scene/TextContent.h"
+#include "UI/EditorSession.h"
+#include "UI/MainWindow.h"
+
+namespace mynd {
+using mcp::ToolResult;
+
+QString mcpSafeOutputPath(const QString& outputDir, const QString& name, QString* error) {
+    const QString n = name.trimmed();
+    if (n.isEmpty() || n.contains('/') || n.contains('\\') || n.contains("..") || n.contains(':') || n.startsWith('.')) {
+        if (error) *error = "Use a plain file name (no folders or '..'); files are written to the MyndFrame AI output folder.";
+        return {};
+    }
+    QDir d(outputDir);
+    if (!d.exists() && !QDir().mkpath(outputDir)) { if (error) *error = "Cannot create the output folder."; return {}; }
+    return d.filePath(n);
+}
+
+namespace {
+
+QJsonObject schema(const QJsonObject& props, const QStringList& required = {}) {
+    QJsonObject o{{"type", "object"}, {"properties", props}};
+    if (!required.isEmpty()) { QJsonArray r; for (const QString& s : required) r.append(s); o["required"] = r; }
+    return o;
+}
+QJsonObject num(const QString& d) { return {{"type", "number"}, {"description", d}}; }
+QJsonObject integer(const QString& d) { return {{"type", "integer"}, {"description", d}}; }
+QJsonObject str(const QString& d) { return {{"type", "string"}, {"description", d}}; }
+QJsonObject boolean(const QString& d) { return {{"type", "boolean"}, {"description", d}}; }
+QJsonObject oneOf(const QStringList& v, const QString& d) { QJsonArray a; for (const QString& s : v) a.append(s); return {{"type", "string"}, {"enum", a}, {"description", d}}; }
+const char* kColorDoc = "Color: '#RRGGBB', '#RRGGBBAA' or a CSS name such as 'tomato'.";
+
+// "#RRGGBB", "#RRGGBBAA" or a named color
+bool parseColor(const QJsonValue& v, QColor* out) {
+    const QString s = v.toString().trimmed();
+    if (s.isEmpty()) return false;
+    if (s.startsWith('#') && s.size() == 9) {
+        bool ok = false;
+        const uint rgba = s.mid(1).toUInt(&ok, 16);
+        if (!ok) return false;
+        *out = QColor((rgba >> 24) & 255, (rgba >> 16) & 255, (rgba >> 8) & 255, rgba & 255);
+        return true;
+    }
+    QColor c(s);
+    if (!c.isValid()) return false;
+    *out = c;
+    return true;
+}
+QString hex(const QColor& c) { return c.alpha() == 255 ? c.name(QColor::HexRgb) : c.name(QColor::HexArgb); }
+
+const char* typeName(LayerType t) {
+    switch (t) {
+    case LayerType::Raster: return "raster"; case LayerType::Vector: return "vector"; case LayerType::Group: return "group";
+    case LayerType::Text: return "text"; case LayerType::Animation: return "animation"; case LayerType::Symbol: return "symbol";
+    case LayerType::Scene3D: return "scene3d"; case LayerType::Audio: return "audio";
+    }
+    return "?";
+}
+
+void collect(const Layer& l, QVector<const Layer*>& out) { out.append(&l); for (const auto& c : l.children) collect(*c, out); }
+
+struct Ctx {
+    MainWindow* win;
+    EditorSession* s() const { return win->session(); }
+    Document* doc() const { return win->session()->doc(); }
+
+    // A layer given by id or by name; "" / missing = the active layer.
+    Layer* layer(const QJsonObject& a, const QString& key, QString* err) const {
+        Document* d = doc();
+        if (!d) { *err = "No project is open."; return nullptr; }
+        const QString ref = a.value(key).toString().trimmed();
+        if (ref.isEmpty()) {
+            Layer* l = s()->activeLayer();
+            if (!l) *err = "No layer given and no layer is active. Call get_project to see the layer ids.";
+            return l;
+        }
+        const QUuid id(ref);
+        if (!id.isNull()) { if (Layer* l = d->findLayer(id)) return l; }
+        QVector<const Layer*> all; collect(*d->root(), all);
+        Layer* found = nullptr; int n = 0;
+        for (const Layer* l : all) if (l != d->root() && l->props.name == ref) { found = const_cast<Layer*>(l); ++n; }
+        if (n == 1) return found;
+        *err = n == 0 ? QString("No layer '%1'. Call get_project to see the layer ids.").arg(ref) : QString("%1 layers are named '%2'; use the layer id.").arg(n).arg(ref);
+        return nullptr;
+    }
+};
+
+QJsonObject layerJson(const Layer& l, int frame) {
+    QJsonObject o{{"id", l.id.toString(QUuid::WithoutBraces)}, {"name", l.props.name}, {"type", typeName(l.type)},
+                  {"visible", l.props.visible}, {"locked", l.props.locked}};
+    if (l.type == LayerType::Vector) {
+        o["shapes"] = int(l.shapesAt(frame).size());
+        o["hasShapeTween"] = l.hasShapeTween();
+    }
+    if (l.type == LayerType::Text) o["text"] = l.textContent.text;
+    QJsonArray animated;
+    for (auto it = l.tracks.begin(); it != l.tracks.end(); ++it) if (!it->keys.isEmpty()) animated.append(it.key());
+    if (!animated.isEmpty()) o["animatedProperties"] = animated;
+    if (!l.children.empty()) { QJsonArray c; for (const auto& ch : l.children) c.append(layerJson(*ch, frame)); o["children"] = c; }
+    return o;
+}
+
+ToolResult json(const QJsonObject& o) { return ToolResult::text(QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Indented))); }
+ToolResult noProject() { return ToolResult::error("No project is open."); }
+
+QImage renderFrame(Document& d, int frame, int maxWidth) {
+    Compositor::Options o; o.frame = frame; o.allowGpu = false; o.scene3dSupersample = 1;
+    QImage img = Compositor::render(d, d.canvasRect(), o);
+    if (maxWidth > 0 && img.width() > maxWidth) img = img.scaledToWidth(maxWidth, Qt::SmoothTransformation);
+    return img;
+}
+
+}  // namespace
+
+void registerMcpTools(mcp::Server& server, MainWindow* win) {
+    auto C = std::make_shared<Ctx>(Ctx{win});
+    auto add = [&](const QString& name, const QString& desc, const QJsonObject& sch, bool ro, std::function<ToolResult(const QJsonObject&)> fn) {
+        server.addTool({name, desc, sch, ro, std::move(fn)});
+    };
+
+    add("get_project", "Describes the open project: canvas size, frame rate, length, current frame, background and the layer tree with ids. Call this first and again after changes.",
+        schema({}), true, [C](const QJsonObject&) {
+            Document* d = C->doc();
+            if (!d) return noProject();
+            QJsonArray layers;
+            for (const auto& l : d->root()->children) layers.append(layerJson(*l, d->currentFrame()));
+            QJsonObject o{{"width", d->comp().width}, {"height", d->comp().height},
+                          {"fps", double(d->comp().fps.num) / d->comp().fps.den}, {"durationFrames", d->durationFrames()},
+                          {"currentFrame", d->currentFrame()}, {"background", hex(d->comp().background)},
+                          {"activeLayer", C->s()->activeLayerId().toString(QUuid::WithoutBraces)}, {"layers", layers},
+                          {"note", "Layers are listed bottom to top. Coordinates are pixels from the top-left corner of the canvas. Frames start at 0."}};
+            return json(o);
+        });
+
+    add("new_project", "Starts a new empty project. Refuses when the open project has unsaved changes unless replace_current is true (the changes would be lost).",
+        schema({{"width", integer("Canvas width in px (default 1920)")}, {"height", integer("Canvas height in px (default 1080)")},
+                {"fps", num("Frames per second (default 24)")}, {"duration_frames", integer("Length in frames (default 48)")},
+                {"background", str(kColorDoc)}, {"replace_current", boolean("Discard unsaved changes of the open project")}}),
+        false, [C](const QJsonObject& a) {
+            if (C->doc() && C->doc()->isModified() && !a.value("replace_current").toBool())
+                return ToolResult::error("The open project has unsaved changes. Ask the user, or call again with replace_current=true to discard them.");
+            CompositionSettings cs;
+            cs.width = qBound(16, a.value("width").toInt(1920), 8192);
+            cs.height = qBound(16, a.value("height").toInt(1080), 8192);
+            const double fps = qBound(1.0, a.value("fps").toDouble(24), 240.0);
+            cs.fps = std::fabs(fps - std::round(fps)) < 1e-6 ? FrameRate{int(std::round(fps)), 1} : FrameRate{int(std::round(fps * 1000)), 1000};
+            cs.durationFrames = qBound(1, a.value("duration_frames").toInt(48), kMaxDurationFrames);
+            QColor bg = Qt::white;
+            if (a.contains("background") && !parseColor(a.value("background"), &bg)) return ToolResult::error("Unknown background color.");
+            cs.background = bg;
+            C->win->newDocument(cs, true);
+            return ToolResult::text(QString("New %1x%2 project, %3 frames.").arg(cs.width).arg(cs.height).arg(cs.durationFrames));
+        });
+
+    add("set_project", "Changes the project length, background color or the current frame.",
+        schema({{"duration_frames", integer("New length in frames")}, {"background", str(kColorDoc)}, {"current_frame", integer("Move the playhead (frames start at 0)")}}),
+        false, [C](const QJsonObject& a) {
+            Document* d = C->doc();
+            if (!d) return noProject();
+            if (a.contains("duration_frames")) d->setDuration(qBound(1, a.value("duration_frames").toInt(), kMaxDurationFrames));
+            if (a.contains("background")) {
+                QColor bg; if (!parseColor(a.value("background"), &bg)) return ToolResult::error("Unknown background color.");
+                d->setBackground(bg);
+            }
+            if (a.contains("current_frame")) d->setCurrentFrame(a.value("current_frame").toInt());
+            return ToolResult::text(QString("Length %1 frames, current frame %2.").arg(d->durationFrames()).arg(d->currentFrame()));
+        });
+
+    add("add_layer", "Adds an empty layer above the active layer and makes it active. 'vector' holds editable shapes, 'animation' holds a drawing per frame, 'raster' a single bitmap.",
+        schema({{"type", oneOf({"vector", "raster", "animation", "group"}, "Layer type")}, {"name", str("Layer name")}}, {"type"}),
+        false, [C](const QJsonObject& a) {
+            if (!C->doc()) return noProject();
+            static const QMap<QString, LayerType> types = {{"vector", LayerType::Vector}, {"raster", LayerType::Raster}, {"animation", LayerType::Animation}, {"group", LayerType::Group}};
+            const QString t = a.value("type").toString();
+            if (!types.contains(t)) return ToolResult::error("type must be vector, raster, animation or group.");
+            const QString name = a.value("name").toString().trimmed().isEmpty() ? t + " layer" : a.value("name").toString();
+            const QUuid id = C->s()->addLayerAboveActive(types[t], name);
+            return json({{"id", id.toString(QUuid::WithoutBraces)}, {"name", name}});
+        });
+
+    add("set_layer", "Renames a layer, shows/hides or locks it, sets its opacity, or makes it the active layer.",
+        schema({{"layer", str("Layer id or name (default: the active layer)")}, {"name", str("New name")}, {"visible", boolean("")}, {"locked", boolean("")},
+                {"opacity", num("0-100 percent (a static value; use set_property to animate)")}, {"make_active", boolean("")}}),
+        false, [C](const QJsonObject& a) {
+            QString err; Layer* l = C->layer(a, "layer", &err);
+            if (!l) return ToolResult::error(err);
+            const QUuid id = l->id;
+            LayerProps p = l->props;
+            if (a.contains("name")) p.name = a.value("name").toString();
+            if (a.contains("visible")) p.visible = a.value("visible").toBool();
+            if (a.contains("locked")) p.locked = a.value("locked").toBool();
+            if (p != l->props) C->doc()->setLayerProps(id, p);
+            if (a.contains("opacity")) C->s()->setProperties(id, {{"opacity", PropValue::of(qBound(0.0, a.value("opacity").toDouble(), 100.0))}});
+            if (a.value("make_active").toBool()) C->s()->setActiveLayer(id);
+            return ToolResult::text("Layer updated.");
+        });
+
+    add("delete_layer", "Deletes a layer (can be undone with the undo tool).", schema({{"layer", str("Layer id or name")}}, {"layer"}), false, [C](const QJsonObject& a) {
+        QString err; Layer* l = C->layer(a, "layer", &err);
+        if (!l) return ToolResult::error(err);
+        if (l->props.locked) return ToolResult::error("The layer is locked.");
+        C->doc()->removeLayer(l->id);
+        return ToolResult::text("Layer deleted.");
+    });
+
+    QJsonObject shapeProps{
+        {"layer", str("Vector layer id or name. Default: the active layer when it is a vector layer, otherwise a new vector layer is created.")},
+        {"shape", oneOf({"rectangle", "ellipse", "line", "polygon", "path"}, "rectangle/ellipse: x,y,width,height (top-left corner). line: x,y to x2,y2. polygon: center x,y, radius, sides. path: points.")},
+        {"x", num("")}, {"y", num("")}, {"width", num("")}, {"height", num("")}, {"x2", num("Line end x")}, {"y2", num("Line end y")},
+        {"radius", num("Polygon radius")}, {"sides", integer("Polygon sides (3 or more)")}, {"rotation", num("Polygon rotation in degrees")},
+        {"points", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "number"}}}}},
+                    {"description", "For shape=path: [[x,y], [x,y], ...] joined by straight lines"}}},
+        {"closed", boolean("Close the path (fills it). Default true for path with 3+ points.")},
+        {"fill", str(QString("Fill color, or 'none'. ") + kColorDoc)},
+        {"gradient", QJsonObject{{"type", "object"}, {"description", "Linear gradient fill: {from:[x,y], to:[x,y], stops:[{offset:0..1, color}, ...]}"}}},
+        {"stroke", str(QString("Outline color, or 'none'. ") + kColorDoc)}, {"stroke_width", num("Outline width in px (default 2)")},
+        {"name", str("Shape name")}};
+    add("add_shape", "Draws a vector shape on a vector layer (editable afterwards in MyndFrame).", schema(shapeProps, {"shape"}), false, [C](const QJsonObject& a) {
+        Document* d = C->doc();
+        if (!d) return noProject();
+        const QString kind = a.value("shape").toString();
+        auto n = [&](const char* k, double def = 0) { return a.value(k).isUndefined() ? def : a.value(k).toDouble(def); };
+        VectorShape sh;
+        if (kind == "rectangle") sh = VectorShape::makeRect(QRectF(n("x"), n("y"), n("width", 100), n("height", 100)));
+        else if (kind == "ellipse") sh = VectorShape::makeEllipse(QRectF(n("x"), n("y"), n("width", 100), n("height", 100)));
+        else if (kind == "line") sh = VectorShape::makeLine({n("x"), n("y")}, {n("x2"), n("y2")});
+        else if (kind == "polygon") sh = VectorShape::makePolygon({n("x"), n("y")}, n("radius", 50), a.value("sides").toInt(5), n("rotation", -90) * M_PI / 180.0);
+        else if (kind == "path") {
+            const QJsonArray pts = a.value("points").toArray();
+            if (pts.size() < 2) return ToolResult::error("A path needs at least 2 points.");
+            if (pts.size() > 10000) return ToolResult::error("Too many points (max 10000).");
+            sh.name = "Path";
+            for (const QJsonValue& v : pts) {
+                const QJsonArray p = v.toArray();
+                if (p.size() != 2) return ToolResult::error("Each point must be [x, y].");
+                PathNode node; node.pos = {p[0].toDouble(), p[1].toDouble()};
+                sh.nodes.append(node);
+            }
+            sh.closed = a.contains("closed") ? a.value("closed").toBool() : pts.size() >= 3;
+        } else return ToolResult::error("shape must be rectangle, ellipse, line, polygon or path.");
+        if (kind == "rectangle" || kind == "ellipse") { if (n("width", 100) <= 0 || n("height", 100) <= 0) return ToolResult::error("width and height must be positive."); }
+        if (a.contains("name")) sh.name = a.value("name").toString();
+
+        sh.fill.type = Paint::Solid; sh.fill.color = QColor(0x4a, 0x90, 0xd9);
+        sh.stroke.enabled = true; sh.stroke.color = QColor(0x22, 0x22, 0x22); sh.stroke.width = 2;
+        if (!sh.closed) sh.fill.type = Paint::None;
+        if (a.contains("fill")) {
+            if (a.value("fill").toString().toLower() == "none") sh.fill.type = Paint::None;
+            else { QColor c; if (!parseColor(a.value("fill"), &c)) return ToolResult::error("Unknown fill color."); sh.fill.type = Paint::Solid; sh.fill.color = c; }
+        }
+        if (a.contains("gradient")) {
+            const QJsonObject g = a.value("gradient").toObject();
+            const QJsonArray from = g.value("from").toArray(), to = g.value("to").toArray(), stops = g.value("stops").toArray();
+            if (from.size() != 2 || to.size() != 2 || stops.size() < 2) return ToolResult::error("gradient needs from [x,y], to [x,y] and at least 2 stops.");
+            sh.fill.type = Paint::LinearGradient;
+            sh.fill.gradStart = {from[0].toDouble(), from[1].toDouble()};
+            sh.fill.gradEnd = {to[0].toDouble(), to[1].toDouble()};
+            sh.fill.stops.clear();
+            for (const QJsonValue& v : stops) {
+                QColor c; if (!parseColor(v.toObject().value("color"), &c)) return ToolResult::error("Unknown gradient stop color.");
+                sh.fill.stops.append({qBound(0.0, v.toObject().value("offset").toDouble(), 1.0), c});
+            }
+        }
+        if (a.contains("stroke")) {
+            if (a.value("stroke").toString().toLower() == "none") sh.stroke.enabled = false;
+            else { QColor c; if (!parseColor(a.value("stroke"), &c)) return ToolResult::error("Unknown stroke color."); sh.stroke.enabled = true; sh.stroke.color = c; }
+        }
+        if (a.contains("stroke_width")) { sh.stroke.width = qBound(0.0, a.value("stroke_width").toDouble(), 500.0); if (sh.stroke.width == 0) sh.stroke.enabled = false; }
+        if (kind == "line") sh.fill.type = Paint::None;
+
+        QString err;
+        Layer* l = nullptr;
+        if (a.contains("layer")) { l = C->layer(a, "layer", &err); if (!l) return ToolResult::error(err); if (l->type != LayerType::Vector) return ToolResult::error("That layer is not a vector layer."); }
+        else if (Layer* act = C->s()->activeLayer(); act && act->type == LayerType::Vector) l = act;
+        else l = d->findLayer(C->s()->addLayerAboveActive(LayerType::Vector, "Shapes"));
+        if (!l) return ToolResult::error("Could not create a layer.");
+        if (l->props.locked) return ToolResult::error("The layer is locked.");
+        ShapeList list = l->shapes;
+        list.append(sh);
+        d->setShapes(l->id, list, QObject::tr("Add %1").arg(sh.name));
+        return json({{"layer", l->id.toString(QUuid::WithoutBraces)}, {"shape", sh.id.toString(QUuid::WithoutBraces)}});
+    });
+
+    add("add_text", "Adds a text layer.", schema({{"text", str("The text (may contain newlines)")}, {"x", num("Left edge in px")}, {"y", num("Top edge in px")},
+                {"size", num("Font size in px (default 48)")}, {"color", str(kColorDoc)}, {"font", str("Font family (default: the app font)")},
+                {"bold", boolean("")}, {"italic", boolean("")}, {"align", oneOf({"left", "center", "right"}, "")},
+                {"box_width", num("Wrap to this width in px (0 = no wrapping)")}, {"name", str("Layer name")}}, {"text"}),
+        false, [C](const QJsonObject& a) {
+            if (!C->doc()) return noProject();
+            TextContent t;
+            t.text = a.value("text").toString();
+            if (t.text.trimmed().isEmpty()) return ToolResult::error("text is empty.");
+            t.pos = {a.value("x").toDouble(0), a.value("y").toDouble(0)};
+            t.sizePx = qBound(1.0, a.value("size").toDouble(48), 2000.0);
+            t.family = a.value("font").toString();
+            t.bold = a.value("bold").toBool(); t.italic = a.value("italic").toBool();
+            t.boxWidth = qMax(0.0, a.value("box_width").toDouble(0));
+            const QString al = a.value("align").toString();
+            t.align = al == "center" ? TextAlign::Center : al == "right" ? TextAlign::Right : TextAlign::Left;
+            QColor c = Qt::black;
+            if (a.contains("color") && !parseColor(a.value("color"), &c)) return ToolResult::error("Unknown color.");
+            t.color = c;
+            const QString name = a.value("name").toString().isEmpty() ? t.text.left(24) : a.value("name").toString();
+            const QUuid id = C->s()->addTextLayerAboveActive(t, name);
+            return json({{"id", id.toString(QUuid::WithoutBraces)}, {"name", name}});
+        });
+
+    add("list_properties", "Lists the animatable layer properties (id, unit, components, range). Use these ids with set_property.", schema({}), true, [](const QJsonObject&) {
+        QJsonArray a;
+        for (const PropertyDef& d : layerPropertyDefs()) {
+            QJsonArray comps; for (const QString& c : d.componentNames) comps.append(c);
+            a.append(QJsonObject{{"id", d.id}, {"label", d.label}, {"unit", d.unit}, {"components", comps}, {"default", d.def.c[0]},
+                                 {"min", d.minV.c[0]}, {"max", d.maxV.c[0]}});
+        }
+        return json({{"properties", a}, {"note", "position and anchor are pixel offsets from the layer's untransformed place; scale and opacity are percentages; rotation is in degrees."}});
+    });
+
+    add("set_property", "Sets a layer property at a frame. With keyframe=true it creates a keyframe there (the property animates between keyframes). "
+                        "Example: keyframe transform.position [0,0] at frame 0 and [400,0] at frame 24 to slide a layer right. See list_properties.",
+        schema({{"layer", str("Layer id or name (default: the active layer)")}, {"property", str("Property id, e.g. transform.position")},
+                {"value", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "number"}}}, {"description", "One number per component, e.g. [x, y]; a single number for scalar properties"}}},
+                {"frame", integer("Frame to set it at (default: the current frame)")}, {"keyframe", boolean("Create/update a keyframe at that frame")}}, {"property", "value"}),
+        false, [C](const QJsonObject& a) {
+            QString err; Layer* l = C->layer(a, "layer", &err);
+            if (!l) return ToolResult::error(err);
+            const PropertyDef* d = findPropertyDef(a.value("property").toString());
+            if (!d) return ToolResult::error("Unknown property. Call list_properties.");
+            QJsonArray v = a.value("value").isArray() ? a.value("value").toArray() : QJsonArray{a.value("value")};
+            if (v.size() != d->componentNames.size()) return ToolResult::error(QString("%1 needs %2 number(s).").arg(d->id).arg(d->componentNames.size()));
+            PropValue pv;
+            for (int i = 0; i < v.size() && i < 4; ++i) {
+                if (!v[i].isDouble()) return ToolResult::error("value must contain numbers.");
+                const double lo = d->minV.c[i], hi = d->maxV.c[i];
+                pv.c[i] = (hi > lo) ? qBound(lo, v[i].toDouble(), hi) : v[i].toDouble();
+            }
+            if (a.contains("frame")) C->doc()->setCurrentFrame(a.value("frame").toInt());
+            const bool prev = C->s()->autoKey();
+            if (a.value("keyframe").toBool() != prev) C->s()->setAutoKey(a.value("keyframe").toBool());
+            const bool ok = C->s()->setProperties(l->id, {{d->id, pv}});
+            if (C->s()->autoKey() != prev) C->s()->setAutoKey(prev);
+            return ok ? ToolResult::text(QString("%1 set at frame %2.").arg(d->id).arg(C->doc()->currentFrame())) : ToolResult::error("Nothing changed (same value, or the layer is locked).");
+        });
+
+    add("render_frame", "Renders a frame and returns it as an image so you can check the result. Use it after making changes.",
+        schema({{"frame", integer("Frame to render (default: the current frame)")}, {"max_width", integer("Scale down to this width in px (default 960)")}}), true, [C](const QJsonObject& a) {
+            Document* d = C->doc();
+            if (!d) return noProject();
+            const int f = a.contains("frame") ? qBound(0, a.value("frame").toInt(), d->durationFrames() - 1) : d->currentFrame();
+            ToolResult r;
+            r.addImage(renderFrame(*d, f, qBound(64, a.value("max_width").toInt(960), 4096)));
+            r.addText(QString("Frame %1 of %2.").arg(f).arg(d->durationFrames()));
+            return r;
+        });
+
+    add("export", "Exports into the MyndFrame AI output folder (the user can open it). Formats: png (one frame), svg (vector layers of one frame), gif, png_sequence "
+                  "(a folder), mp4, webm, mov (video, needs ffmpeg installed). Returns the path of the result.",
+        schema({{"format", oneOf({"png", "svg", "gif", "png_sequence", "mp4", "webm", "mov"}, "")}, {"filename", str("Plain file name without folders, e.g. intro.mp4 (png_sequence: the folder name)")},
+                {"first_frame", integer("Default 0")}, {"last_frame", integer("Default: the last frame")}, {"frame", integer("png/svg: the frame (default: current)")},
+                {"transparent_background", boolean("gif/png_sequence: keep the background transparent")}}, {"format", "filename"}),
+        false, [C](const QJsonObject& a) {
+            Document* d = C->doc();
+            if (!d) return noProject();
+            QString err;
+            const QString dir = settings::mcpOutputDir();
+            const QString fmt = a.value("format").toString();
+            QString name = a.value("filename").toString().trimmed();
+            const QString ext = fmt == "png_sequence" ? QString() : fmt;
+            if (!ext.isEmpty() && !name.endsWith("." + ext, Qt::CaseInsensitive)) name += "." + ext;
+            const QString path = mcpSafeOutputPath(dir, name, &err);
+            if (path.isEmpty()) return ToolResult::error(err);
+            const int last = d->durationFrames() - 1;
+            exporter::ExportOptions eo;
+            eo.firstFrame = qBound(0, a.value("first_frame").toInt(0), last);
+            eo.lastFrame = qBound(eo.firstFrame, a.value("last_frame").toInt(last), last);
+            eo.transparentBackground = a.value("transparent_background").toBool();
+            const int one = a.contains("frame") ? qBound(0, a.value("frame").toInt(), last) : d->currentFrame();
+            bool ok = false;
+            if (fmt == "png") {
+                Compositor::Options o; o.frame = one; o.allowGpu = false; o.scene3dSupersample = 2; o.includeBackground = !eo.transparentBackground;
+                ok = Compositor::render(*d, d->canvasRect(), o).save(path, "PNG");
+                if (!ok) err = "Could not write the PNG.";
+            } else if (fmt == "svg") {
+                svg::Options so; so.frame = one;
+                svg::Report rep;
+                ok = svg::writeSvg(*d, path, so, &rep, &err);
+                if (ok && !rep.summary().isEmpty()) return ToolResult::text("Saved " + path + "\n" + rep.summary());
+            } else if (fmt == "gif") {
+                ok = exporter::writeGif(*d, path, eo, &err);
+            } else if (fmt == "png_sequence") {
+                if (!QDir(path).exists() && !QDir().mkpath(path)) return ToolResult::error("Cannot create the folder.");
+                ok = exporter::writePngSequence(*d, path, "frame", eo, nullptr, &err);
+            } else {
+                video::VideoOptions vo;
+                vo.ffmpegPath = settings::ffmpegPath();
+                vo.preset = fmt == "mp4" ? "h264-mp4" : fmt == "webm" ? "vp9-webm" : "prores-mov";
+                vo.firstFrame = eo.firstFrame; vo.lastFrame = eo.lastFrame;
+                ok = video::writeVideo(*d, path, vo, &err);
+            }
+            return ok ? ToolResult::text("Saved " + path) : ToolResult::error(err.isEmpty() ? "Export failed." : err);
+        });
+
+    add("save_project", "Saves the project as a .studio file into the MyndFrame AI output folder.", schema({{"filename", str("Plain file name, e.g. scene.studio")}}, {"filename"}), false, [C](const QJsonObject& a) {
+        if (!C->doc()) return noProject();
+        QString name = a.value("filename").toString().trimmed(), err;
+        if (!name.endsWith(".studio", Qt::CaseInsensitive)) name += ".studio";
+        const QString path = mcpSafeOutputPath(settings::mcpOutputDir(), name, &err);
+        if (path.isEmpty()) return ToolResult::error(err);
+        return C->win->saveFile(path, &err) ? ToolResult::text("Saved " + path) : ToolResult::error(err);
+    });
+
+    auto stepTool = [&](const QString& name, bool undo) {
+        add(name, undo ? "Undoes the last change(s) in the project." : "Redoes change(s) that were undone.", schema({{"steps", integer("How many (default 1)")}}), false, [C, undo](const QJsonObject& a) {
+            Document* d = C->doc();
+            if (!d) return noProject();
+            const int n = qBound(1, a.value("steps").toInt(1), 100);
+            int done = 0;
+            for (; done < n && (undo ? d->undoStack()->canUndo() : d->undoStack()->canRedo()); ++done) undo ? d->undoStack()->undo() : d->undoStack()->redo();
+            return ToolResult::text(QString("%1 step(s).").arg(done));
+        });
+    };
+    stepTool("undo", true);
+    stepTool("redo", false);
+}
+
+}  // namespace mynd

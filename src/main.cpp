@@ -82,6 +82,7 @@ int main(int argc, char** argv) {
         if (!w.openFile(args.first(), &err)) qWarning().noquote() << "Cannot open" << args.first() << ":" << err;
     }
     w.show();
+    w.applyMcpSettings();
     if (parser.isSet(shot)) {
         const QString out = parser.value(shot);
         QTimer::singleShot(300, [&w, out, &app] {

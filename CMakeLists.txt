@@ -7,7 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets Test Concurrent OpenGL)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets Test Concurrent OpenGL Network)
 find_package(Qt6 6.4 QUIET OPTIONAL_COMPONENTS Multimedia)
 # libzip: pkg-config first (Linux/Homebrew; Debian's CMake package config is broken),
 # then the CMake package (vcpkg on Windows).
@@ -47,6 +47,7 @@ add_library(myndcore STATIC
   src/Core/Autosave.cpp
   src/Core/Exporter.cpp
   src/Core/Ffmpeg.cpp
+  src/Mcp/McpServer.cpp
   src/Core/SvgExport.cpp
   src/Core/VideoExport.cpp
   src/Scene/VectorShape.cpp
@@ -82,7 +83,7 @@ if(TARGET Qt6::Multimedia)
 else()
   message(WARNING "Qt Multimedia not found: audio playback and non-WAV decoding are disabled")
 endif()
-target_link_libraries(myndcore PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent Qt6::OpenGL ${MYND_ZIP_TARGET})
+target_link_libraries(myndcore PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Concurrent Qt6::OpenGL ${MYND_ZIP_TARGET})
 
 # ---- Application UI ----
 add_library(myndui STATIC
@@ -105,6 +106,7 @@ add_library(myndui STATIC
   src/UI/Viewport3D.cpp
   src/UI/AudioEngine.cpp
   src/UI/Workspaces.cpp
+  src/UI/McpTools.cpp
   src/UI/MainWindow.cpp
 )
 target_link_libraries(myndui PUBLIC myndcore Qt6::Widgets ads::qtadvanceddocking-qt6)
@@ -124,6 +126,10 @@ if(WIN32)
 elseif(APPLE)
   set_target_properties(myndframe PROPERTIES MACOSX_BUNDLE ON)
 endif()
+
+# Console helper for AI apps that start MCP servers as programs (stdin/stdout); forwards to the running app.
+add_executable(myndframe-mcp src/mcp_bridge.cpp)
+target_link_libraries(myndframe-mcp PRIVATE Qt6::Core Qt6::Network)
 
 # ---- Tests ----
 enable_testing()
@@ -159,5 +165,6 @@ myndframe_test(test_ui_keyframes)
 myndframe_test(test_audio)
 myndframe_test(test_video)
 myndframe_test(test_svg)
+myndframe_test(test_mcp)
 myndframe_test(test_ui_audio)
 myndframe_test(test_ui_3d)

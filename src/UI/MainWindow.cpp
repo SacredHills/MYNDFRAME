@@ -1,6 +1,8 @@
 #include <QTimer>
 #include <QShowEvent>
 #include "UI/MainWindow.h"
+#include "Mcp/McpServer.h"
+#include "UI/McpTools.h"
 
 #include <QShortcut>
 #include "UI/GraphEditor.h"
@@ -18,6 +20,7 @@
 #include <QCloseEvent>
 #include <QColorDialog>
 #include <QDialog>
+#include <QClipboard>
 #include <QHBoxLayout>
 #include <QPushButton>
 #include <QLineEdit>
@@ -1158,12 +1161,55 @@ void MainWindow::actPreferences() {
         ffInfoLbl->setText(!exe.isEmpty() && ffmpeg::probe(exe, &fi, nullptr) ? tr("Found: %1 (%2)").arg(exe, fi.version) : tr("ffmpeg not found: video export and MP3 import are unavailable."));
     }
     form->addRow(ffInfoLbl);
+    // ---- AI / MCP ----
+    auto* mcpOn = new QCheckBox(tr("Let AI apps on this computer control MyndFrame (MCP server)"));
+    mcpOn->setChecked(settings::mcpEnabled());
+    mcpOn->setToolTip(tr("Starts a local server (127.0.0.1 only, protected by a token). A connected AI app can edit the open project and write files into the output folder below."));
+    form->addRow(mcpOn);
+    auto* mcpPort = new QSpinBox; mcpPort->setRange(1024, 65535); mcpPort->setValue(settings::mcpPort());
+    form->addRow(tr("MCP port"), mcpPort);
+    auto* mcpDir = new QLineEdit(settings::mcpOutputDir());
+    auto* mcpBrowse = new QPushButton(tr("Browse…"));
+    connect(mcpBrowse, &QPushButton::clicked, &dlg, [&] { const QString f = QFileDialog::getExistingDirectory(&dlg, tr("AI output folder"), mcpDir->text()); if (!f.isEmpty()) mcpDir->setText(f); });
+    auto* mcpDirRow = new QHBoxLayout; mcpDirRow->addWidget(mcpDir, 1); mcpDirRow->addWidget(mcpBrowse);
+    form->addRow(tr("AI output folder"), mcpDirRow);
+    auto* mcpCopy = new QPushButton(tr("Copy connection settings"));
+    auto* mcpToken = new QPushButton(tr("New access token"));
+    connect(mcpCopy, &QPushButton::clicked, &dlg, [&] {
+        const QString exe = QDir::toNativeSeparators(QCoreApplication::applicationDirPath() + "/myndframe-mcp" + QString(
+#ifdef Q_OS_WIN
+            ".exe"
+#else
+            ""
+#endif
+        )).replace("\\", "\\\\");
+        const QString text = QString(
+            "For apps that start MCP servers as programs (e.g. Claude Desktop) - add to the mcpServers section of their config:\n"
+            "{\n  \"mcpServers\": {\n    \"myndframe\": { \"command\": \"%1\" }\n  }\n}\n\n"
+            "For apps that connect to a URL (they must support an Authorization header):\n"
+            "URL: http://127.0.0.1:%2/mcp\nHeader: Authorization: Bearer %3\n").arg(exe).arg(mcpPort->value()).arg(settings::mcpToken());
+        QGuiApplication::clipboard()->setText(text);
+        QMessageBox::information(&dlg, tr("Copied"), tr("The connection settings are on the clipboard. They contain the access token: treat them like a password."));
+    });
+    connect(mcpToken, &QPushButton::clicked, &dlg, [&] {
+        settings::mcpNewToken();
+        QMessageBox::information(&dlg, tr("New access token"), tr("A new token was created. AI apps that use the old one stop working until you copy the connection settings again. Press OK in Preferences to apply."));
+    });
+    auto* mcpRow = new QHBoxLayout; mcpRow->addWidget(mcpCopy); mcpRow->addWidget(mcpToken); mcpRow->addStretch(1);
+    form->addRow(mcpRow);
+    auto* mcpNote = new QLabel(tr("A connected AI app can change the open project (every change can be undone) and save files only into the output folder. Switch this on only while you use it."));
+    mcpNote->setWordWrap(true);
+    form->addRow(mcpNote);
     auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     form->addRow(bb);
     connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
     if (dlg.exec() != QDialog::Accepted) return;
     settings::setFfmpegPath(ffEdit->text().trimmed());
+    settings::setMcpPort(mcpPort->value());
+    settings::setMcpOutputDir(mcpDir->text().trimmed());
+    settings::setMcpEnabled(mcpOn->isChecked());
+    applyMcpSettings();
     settings::setAutosaveEnabled(on->isChecked());
     settings::setAutosaveIntervalSeconds(iv->value());
     settings::setDefaultGridSize(gs->value());
@@ -1177,6 +1223,29 @@ void MainWindow::actPreferences() {
     m_autosave->setEnabled(on->isChecked());
     m_autosave->setInterval(iv->value());
     if (on->isChecked() && m_doc) m_autosave->attach(m_doc.get());
+}
+
+void MainWindow::applyMcpSettings() {
+    if (!settings::mcpEnabled()) {
+        if (m_mcp) m_mcp->close();
+        statusBar()->clearMessage();
+        return;
+    }
+    if (!m_mcp) {
+        m_mcp = new mcp::Server(this);
+        m_mcp->setServerInfo("myndframe", "0.1.0",
+            "MyndFrame is a 2D animation / motion graphics app. You are editing the project that is open in it, live; every change is an undo step the user can revert. "
+            "Call get_project first. Make things with add_layer, add_shape, add_text, then animate with set_property (keyframe=true at two or more frames). "
+            "Always check your work with render_frame. Coordinates are pixels from the canvas top-left; frames start at 0. "
+            "export and save_project write only into the user's AI output folder.");
+        registerMcpTools(*m_mcp, this);
+    }
+    QString err;
+    if (!m_mcp->listen(quint16(settings::mcpPort()), settings::mcpToken(), &err)) {
+        QMessageBox::warning(this, tr("MCP server"), tr("The MCP server could not start on port %1: %2").arg(settings::mcpPort()).arg(err));
+        return;
+    }
+    statusBar()->showMessage(tr("AI (MCP) server listening on 127.0.0.1:%1").arg(m_mcp->port()), 6000);
 }
 
 void MainWindow::applyGpuSetting() {

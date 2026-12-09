@@ -1,4 +1,5 @@
 #include "Core/Settings.h"
+#include <QUuid>
 
 #include <QDir>
 #include <QSettings>
@@ -49,6 +50,21 @@ void migrateLegacyAppData() {
 
 QString ffmpegPath() { return s().value("export/ffmpegPath").toString(); }
 void setFfmpegPath(const QString& p) { s().setValue("export/ffmpegPath", p); }
+bool mcpEnabled() { return s().value("mcp/enabled", false).toBool(); }
+void setMcpEnabled(bool on) { s().setValue("mcp/enabled", on); }
+int mcpPort() { return qBound(1024, s().value("mcp/port", 39281).toInt(), 65535); }
+void setMcpPort(int p) { s().setValue("mcp/port", qBound(1024, p, 65535)); }
+QString mcpNewToken() {
+    const QString t = QUuid::createUuid().toString(QUuid::Id128) + QUuid::createUuid().toString(QUuid::Id128).left(16);
+    s().setValue("mcp/token", t);
+    return t;
+}
+QString mcpToken() { const QString t = s().value("mcp/token").toString(); return t.size() >= 32 ? t : mcpNewToken(); }
+QString mcpOutputDir() {
+    const QString d = s().value("mcp/outputDir").toString();
+    return d.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/MyndFrame/AI" : d;
+}
+void setMcpOutputDir(const QString& d) { s().setValue("mcp/outputDir", d); }
 bool audioScrub() { return s().value("audio/scrub", true).toBool(); }
 void setAudioScrub(bool on) { s().setValue("audio/scrub", on); }
 int autosaveIntervalSeconds() { return qBound(10, s().value("autosave/interval", 120).toInt(), 3600); }

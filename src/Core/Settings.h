@@ -20,6 +20,15 @@ int migrateSettings(QSettings& from, QSettings& to);
 void migrateLegacyAppData();
 QString ffmpegPath();                // file or folder chosen in Preferences ('' = look next to the app and on PATH)
 void setFfmpegPath(const QString& p);
+// MCP server (lets AI apps on this computer drive the open project). Off by default; listens on 127.0.0.1 only, with a bearer token.
+bool mcpEnabled();
+void setMcpEnabled(bool on);
+int mcpPort();                       // default 39281
+void setMcpPort(int p);
+QString mcpToken();                  // created on first use
+QString mcpNewToken();               // replaces the token (existing connections stop working)
+QString mcpOutputDir();              // the only place the AI may write files (default: Documents/MyndFrame/AI)
+void setMcpOutputDir(const QString& d);
 bool audioScrub();                   // play a short snippet of the sound while dragging the playhead (on by default)
 void setAudioScrub(bool on);
 int autosaveIntervalSeconds();

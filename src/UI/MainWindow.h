@@ -22,6 +22,7 @@ class QDropEvent;
 #include "UI/Workspaces.h"
 
 namespace mynd {
+namespace mcp { class Server; }
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -46,6 +47,9 @@ public:
     class EffectsPanel* effectsPanel() const { return m_effectsPanel; }
     void show3DPanels();
     Autosaver* autosaver() const { return m_autosave; }
+    // Starts or stops the MCP server according to the preferences (AI apps on this computer can then drive the open project).
+    void applyMcpSettings();
+    mynd::mcp::Server* mcpServer() const { return m_mcp; }
 
     // Non-interactive API (used by menu handlers after dialogs, by tests and by command line).
     void newDocument(const CompositionSettings& s, bool withLayer = true);
@@ -69,6 +73,7 @@ protected:
     void dropEvent(QDropEvent*) override;
 
 private:
+    mynd::mcp::Server* m_mcp = nullptr;
     void buildActions();
     void buildMenus();
     void buildEffectMenus(class QMenu* layerMenu);
