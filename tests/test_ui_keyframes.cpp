@@ -645,6 +645,27 @@ private slots:
         QCOMPARE(px(0, 200, 160), QColor(Qt::red));
     }
 
+    void draggingOnTheCanvasMovesAllSelectedPositionKeyframesTogether() {
+        s->setTool(ToolId::LayerTransform);
+        s->setAutoKey(true);
+        for (int f : {0, 10, 20}) { doc->setCurrentFrame(f); s->setProperty(layerId, "transform.position", PropValue::of(f * 5.0, 0)); }
+        s->setAutoKey(false);
+        QCOMPARE(keys("transform.position"), (QStringList{"0:0", "10:50", "20:100"}));
+        s->setKeySelection({{layerId, "transform.position", 0}, {layerId, "transform.position", 10}, {layerId, "transform.position", 20}});
+        doc->setCurrentFrame(0);
+        const int base = doc->undoStack()->count();
+        drag({130, 130}, {150, 160});                                           // move by (20, 30)
+        const auto& k = L()->tracks["transform.position"].keys;
+        QCOMPARE(k.size(), 3);
+        QCOMPARE(k[0].value.c[0], 20.0); QCOMPARE(k[0].value.c[1], 30.0);
+        QCOMPARE(k[1].value.c[0], 70.0); QCOMPARE(k[1].value.c[1], 30.0);
+        QCOMPARE(k[2].value.c[0], 120.0); QCOMPARE(k[2].value.c[1], 30.0);
+        QCOMPARE(doc->undoStack()->index(), base + 1);                          // the whole drag is one undo step
+        doc->undoStack()->undo();
+        QCOMPARE(L()->tracks["transform.position"].keys[2].value.c[0], 100.0);
+        QCOMPARE(L()->tracks["transform.position"].keys[0].value.c[1], 0.0);
+    }
+
     void transformToolRotatesScalesAndMovesTheAnchorWithoutMovingThePicture() {
         s->setTool(ToolId::LayerTransform);
         // rotate: grab just outside the box, swing 90 degrees clockwise about the anchor (canvas centre)

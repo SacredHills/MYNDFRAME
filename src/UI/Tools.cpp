@@ -982,6 +982,23 @@ public:
         m_g0 = g; m_start = e.doc; m_moved = false;
         m_key = "xform-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
         m_layer = g.layer->id;
+        // Position keyframes are selected on this layer: dragging moves ALL selected position keys together
+        // (on every layer that has some), instead of editing only the key at the current frame.
+        m_offsetKeys.clear(); m_origTracks.clear();
+        if (m_h == Move) {
+            bool mine = false;
+            const QVector<KeyRef> sel = m_s->selectedKeys();
+            for (const KeyRef& k : sel) if (k.prop == "transform.position" && k.layer == m_layer) mine = true;
+            if (mine && m_s->doc()) {
+                for (const KeyRef& k : sel) {
+                    if (k.prop != "transform.position") continue;
+                    const Layer* kl = m_s->doc()->findLayer(k.layer);
+                    if (!kl || kl->props.locked) continue;
+                    m_offsetKeys[k.layer].append(k.frame);
+                    m_origTracks[k.layer] = kl->tracks;
+                }
+            }
+        }
     }
     void move(const PointerEvent& e) override {
         if (m_h == None) return;
@@ -1082,6 +1099,30 @@ private:
         if (m_h == Move) {
             QPointF d = e.doc - m_start;
             if (e.shift()) { if (std::abs(d.x()) > std::abs(d.y())) d.setY(0); else d.setX(0); }
+            if (!m_offsetKeys.isEmpty()) {
+                Document* doc = m_s->doc();
+                if (m_moved) doc->undoStack()->undo();                      // redo the whole drag from the original values: one undo step
+                m_moved = false;
+                if (std::abs(d.x()) < 1e-9 && std::abs(d.y()) < 1e-9) { m_c->update(); return; }
+                const PropertyDef* pd = findPropertyDef("transform.position");
+                doc->undoStack()->beginMacro(QObject::tr("Move Keyframes"));
+                for (auto it = m_offsetKeys.constBegin(); it != m_offsetKeys.constEnd(); ++it) {
+                    PropertyTracks nt = m_origTracks.value(it.key());
+                    PropertyTrack& tr = nt["transform.position"];
+                    for (int f : it.value()) {
+                        const int i = tr.indexOfKey(f);
+                        if (i < 0) continue;
+                        PropValue v = tr.keys[i].value;
+                        v.c[0] += d.x(); v.c[1] += d.y();
+                        tr.keys[i].value = clampValue(*pd, v);
+                    }
+                    doc->editTracks(it.key(), nt, QObject::tr("Move Keyframes"));
+                }
+                doc->undoStack()->endMacro();
+                m_moved = true;
+                m_c->update();
+                return;
+            }
             vals << vec("transform.position", g.xf.position.x() + d.x(), g.xf.position.y() + d.y());
         } else if (m_h == Rotate) {
             const QPointF a = g.anchorDoc;
@@ -1127,6 +1168,8 @@ private:
     QString m_key;
     QUuid m_layer;
     bool m_moved = false;
+    QMap<QUuid, QVector<int>> m_offsetKeys;        // selected position keyframes being moved together
+    QMap<QUuid, PropertyTracks> m_origTracks;
 };
 
 // Free Transform on a vector/text layer rewrites the shape geometry (the same on every frame). While animating (Auto-Key on, or the layer's
