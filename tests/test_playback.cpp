@@ -68,8 +68,10 @@ private slots:
         QCOMPARE(d->currentFrame(), 20);
         pb.tick(13 * 41667);
         QCOMPARE(d->currentFrame(), 23);
-        pb.stop();
+        pb.stop();                                            // stops in place
         QVERIFY(!pb.isPlaying());
+        QCOMPARE(d->currentFrame(), 23);
+        pb.stop();                                            // Stop again rewinds
         QCOMPARE(d->currentFrame(), 20);
     }
     void restartsFromTheBeginningWhenPlayedAtTheEnd() {

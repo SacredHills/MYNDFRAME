@@ -73,8 +73,8 @@ void Playback::pause() {
 void Playback::stop() {
     const bool was = m_playing;
     pause();
-    if (m_doc) m_doc->setCurrentFrame(m_doc->rangeStart());
-    Q_UNUSED(was);
+    // Stopping while playing leaves the playhead where it is; pressing Stop again (already stopped) rewinds.
+    if (!was && m_doc) m_doc->setCurrentFrame(m_doc->rangeStart());
 }
 
 void Playback::onTimer() { tick(m_clock.nsecsElapsed() / 1000); }

@@ -281,6 +281,11 @@ void GraphCanvas::mousePressEvent(QMouseEvent* e) {
     }
     if (l->props.locked || (m_mode == Mode::Speed && h.handle == 0 && false)) return;
     m_drag = h; m_dragging = true; m_pressPt = e->position(); m_orig = l->tracks;
+    m_dragKeys.clear();                                   // every selected key on this curve moves together
+    if (h.handle == 0) {
+        for (int i = 0; i < t->keys.size(); ++i)
+            if (i == h.key || m_s->isKeySelected(l->id, m_prop, t->keys[i].frame)) m_dragKeys.push_back(i);
+    }
     m_mergeKey = "graph-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
 }
 
@@ -295,21 +300,30 @@ void GraphCanvas::applyDrag(const QPointF& p) {
     Keyframe& k = t.keys[i];
     if (m_drag.handle == 0) {
         if (m_mode == Mode::Speed) return;               // the speed graph is a read-out; edit values/handles in the value graph
-        const int lo = i > 0 ? t.keys[i - 1].frame + 1 : 0;
-        const int hi = i + 1 < t.keys.size() ? t.keys[i + 1].frame - 1 : 1 << 20;
-        const int nf = std::clamp(int(std::lround(frameAt(p.x()))), lo, hi);
-        PropValue v = k.value;
-        v.c[m_drag.comp] = valueAt(p.y());
-        v = clampValue(*d, v);
-        // keep the keyframe selection pointing at the moved key
-        const int oldFrame = k.frame;
-        k.frame = nf; k.value = v;
-        t.keys[i] = k;
-        if (nf != oldFrame) {
-            QVector<KeyRef> sel = m_s->selectedKeys();
-            for (KeyRef& r : sel) if (r.layer == l->id && r.prop == m_prop && r.frame == oldFrame) r.frame = nf;
-            m_pendingSel = sel; m_hasPendingSel = true;
+        const QVector<int> group = m_dragKeys.isEmpty() ? QVector<int>{i} : m_dragKeys;
+        const QSet<int> inGroup(group.begin(), group.end());
+        // The frame offset is limited so that no moved key passes an unmoved neighbour or goes below frame 0.
+        int dmin = -(1 << 20), dmax = 1 << 20;
+        for (int g : group) {
+            int j = g - 1; while (j >= 0 && inGroup.contains(j)) --j;
+            dmin = std::max(dmin, j >= 0 ? t.keys[j].frame + 1 - t.keys[g].frame : -t.keys[g].frame);
+            j = g + 1; while (j < t.keys.size() && inGroup.contains(j)) ++j;
+            if (j < t.keys.size()) dmax = std::min(dmax, t.keys[j].frame - 1 - t.keys[g].frame);
         }
+        const int oldFrame = k.frame;
+        const int dFrame = std::clamp(int(std::lround(frameAt(p.x()))) - oldFrame, dmin, std::max(dmin, dmax));
+        const double dVal = valueAt(p.y()) - k.value.c[m_drag.comp];
+        QVector<KeyRef> sel = m_s->selectedKeys();
+        sel.erase(std::remove_if(sel.begin(), sel.end(), [&](const KeyRef& r) { return r.layer == l->id && r.prop == m_prop; }), sel.end());
+        for (int g : group) {
+            Keyframe& kk = t.keys[g];
+            PropValue v = kk.value;
+            v.c[m_drag.comp] += dVal;
+            kk.value = clampValue(*d, v);
+            kk.frame += dFrame;
+            sel.append(KeyRef{l->id, m_prop, kk.frame});
+        }
+        if (dFrame != 0) { m_pendingSel = sel; m_hasPendingSel = true; }
     } else {
         const bool out = m_drag.handle > 0;
         const int j = out ? i + 1 : i - 1;

@@ -60,6 +60,7 @@ private:
     Hit m_drag;
     bool m_dragging = false, m_panning = false;
     QPointF m_pressPt, m_panLast;
+    QVector<int> m_dragKeys;
     PropertyTracks m_orig;
     QString m_mergeKey;
     QVector<KeyRef> m_pendingSel;
