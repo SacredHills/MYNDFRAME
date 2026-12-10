@@ -134,7 +134,28 @@ static Layer* sceneShowingAsCard(Layer& group, const QUuid& id, QUuid* node) {
     return nullptr;
 }
 
+QVector<QUuid> EditorSession::selectedLayerIds() const {
+    QVector<QUuid> v;
+    if (!m_activeLayer.isNull()) v << m_activeLayer;
+    for (const QUuid& u : m_extraLayers) v << u;
+    return v;
+}
+void EditorSession::toggleLayerSelected(const QUuid& id) {
+    if (!m_doc || id.isNull() || id == m_activeLayer || !m_doc->findLayer(id)) return;
+    if (m_extraLayers.contains(id)) m_extraLayers.remove(id); else m_extraLayers.insert(id);
+    emit layerSelectionChanged();
+}
+void EditorSession::selectLayerRange(const QVector<QUuid>& ordered, const QUuid& to) {
+    const int a = ordered.indexOf(m_activeLayer), b = ordered.indexOf(to);
+    if (a < 0 || b < 0) return;
+    m_extraLayers.clear();
+    for (int i = qMin(a, b); i <= qMax(a, b); ++i) if (ordered[i] != m_activeLayer) m_extraLayers.insert(ordered[i]);
+    emit layerSelectionChanged();
+}
+
 void EditorSession::setActiveLayer(const QUuid& id) {
+    if (!m_extraLayers.isEmpty() && id != m_activeLayer) { m_extraLayers.clear(); emit layerSelectionChanged(); }
+    m_extraLayers.remove(id);
     if (id == m_activeLayer) return;
     if (const Layer* old = activeLayer(); old && old->type == LayerType::Scene3D && old->scene3d) m_sceneLayer = old->id;   // (it may have become active without passing here)
     m_activeLayer = id;

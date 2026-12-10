@@ -984,11 +984,17 @@ public:
         m_layer = g.layer->id;
         // Position keyframes are selected on this layer: dragging moves ALL selected position keys together
         // (on every layer that has some), instead of editing only the key at the current frame.
-        m_offsetKeys.clear(); m_origTracks.clear();
+        m_offsetKeys.clear(); m_origTracks.clear(); m_otherStart.clear();
         if (m_h == Move) {
             bool mine = false;
             const QVector<KeyRef> sel = m_s->selectedKeys();
             for (const KeyRef& k : sel) if (k.prop == "transform.position" && k.layer == m_layer) mine = true;
+            if (!mine && m_s->doc()) {
+                for (const QUuid& id : m_s->extraLayers()) {
+                    const Layer* ol = m_s->doc()->findLayer(id);
+                    if (ol && !ol->props.locked) m_otherStart[id] = ol->xformAt(m_s->doc()->currentFrame()).position;
+                }
+            }
             if (mine && m_s->doc()) {
                 for (const KeyRef& k : sel) {
                     if (k.prop != "transform.position") continue;
@@ -1123,6 +1129,21 @@ private:
                 m_c->update();
                 return;
             }
+            if (!m_otherStart.isEmpty()) {
+                // Several layers are selected: they all move by the same amount, as one undo step.
+                Document* doc = m_s->doc();
+                if (m_moved) doc->undoStack()->undo();
+                m_moved = false;
+                if (std::abs(d.x()) < 1e-9 && std::abs(d.y()) < 1e-9) { m_c->update(); return; }
+                doc->undoStack()->beginMacro(QObject::tr("Move Layers"));
+                m_s->setProperties(m_layer, {vec("transform.position", g.xf.position.x() + d.x(), g.xf.position.y() + d.y())});
+                for (auto it = m_otherStart.constBegin(); it != m_otherStart.constEnd(); ++it)
+                    m_s->setProperties(it.key(), {vec("transform.position", it.value().x() + d.x(), it.value().y() + d.y())});
+                doc->undoStack()->endMacro();
+                m_moved = true;
+                m_c->update();
+                return;
+            }
             vals << vec("transform.position", g.xf.position.x() + d.x(), g.xf.position.y() + d.y());
         } else if (m_h == Rotate) {
             const QPointF a = g.anchorDoc;
@@ -1170,6 +1191,7 @@ private:
     bool m_moved = false;
     QMap<QUuid, QVector<int>> m_offsetKeys;        // selected position keyframes being moved together
     QMap<QUuid, PropertyTracks> m_origTracks;
+    QMap<QUuid, QPointF> m_otherStart;             // other selected layers: position at the start of a move
 };
 
 // Free Transform on a vector/text layer rewrites the shape geometry (the same on every frame). While animating (Auto-Key on, or the layer's

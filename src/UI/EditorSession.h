@@ -65,6 +65,13 @@ public:
     QUuid activeLayerId() const { return m_activeLayer; }
     Layer* activeLayer() const { return m_doc ? m_doc->findLayer(m_activeLayer) : nullptr; }
     void setActiveLayer(const QUuid& id);
+    // Layers selected together with the active one (Ctrl/Shift+click in the Layers panel or the timeline). Choosing a layer
+    // normally (setActiveLayer) clears them; tools that move layers carry all of them along.
+    const QSet<QUuid>& extraLayers() const { return m_extraLayers; }
+    QVector<QUuid> selectedLayerIds() const;                       // the active layer first, then the others
+    bool isLayerSelected(const QUuid& id) const { return id == m_activeLayer || m_extraLayers.contains(id); }
+    void toggleLayerSelected(const QUuid& id);                     // Ctrl+click
+    void selectLayerRange(const QVector<QUuid>& orderedIds, const QUuid& to);   // Shift+click: from the active layer to `to`
     // ---- 3D ----
     // The 3D scene layer the 3D panels edit: the active layer when it is a 3D scene, otherwise null.
     // The 3D scene the 3D panels and the 3D view work on: the active layer when it is a scene; otherwise the scene that shows the active
@@ -211,6 +218,7 @@ public:
 signals:
     void documentChanged();
     void activeLayerChanged(const QUuid& id);
+    void layerSelectionChanged();
     void nodeSelectionChanged(const QUuid& id);
     void selectionChanged();
     void toolChanged(ToolId t);
@@ -235,6 +243,7 @@ private:
     QUuid m_node;
     LayerPtr m_layerClip;
     QSet<QUuid> m_selected;
+    QSet<QUuid> m_extraLayers;
     ToolId m_tool = ToolId::Brush;
     QColor m_fg = Qt::black, m_bg = Qt::white;
     BrushSettings m_brush, m_pencil, m_eraser, m_smudge;

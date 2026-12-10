@@ -19,6 +19,13 @@ namespace mynd {
 static const int kIdRole = Qt::UserRole + 1;
 
 // =============================================================== Layer panel
+void LayerTree::mousePressEvent(QMouseEvent* e) {
+    if (e->button() == Qt::LeftButton && (e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier))) {
+        if (QTreeWidgetItem* it = itemAt(e->pos())) { emit modifierClicked(QUuid(it->data(0, Qt::UserRole + 1).toString()), e->modifiers()); return; }
+    }
+    QTreeWidget::mousePressEvent(e);
+}
+
 void LayerTree::dropEvent(QDropEvent* e) {
     QTreeWidgetItem* dragged = currentItem();
     QTreeWidgetItem* target = itemAt(e->position().toPoint());
@@ -108,6 +115,14 @@ LayerPanel::LayerPanel(EditorSession* s, QWidget* parent) : QWidget(parent), m_s
         refreshControls();
     });
     connect(m_tree, &LayerTree::dropRequested, this, &LayerPanel::onDrop);
+    connect(m_tree, &LayerTree::modifierClicked, this, [this](const QUuid& id, Qt::KeyboardModifiers m) {
+        if (m & Qt::ShiftModifier) {
+            QVector<QUuid> order;
+            for (QTreeWidgetItemIterator it(m_tree); *it; ++it) order << QUuid((*it)->data(0, kIdRole).toString());
+            m_s->selectLayerRange(order, id);
+        } else m_s->toggleLayerSelected(id);
+    });
+    connect(m_s, &EditorSession::layerSelectionChanged, this, [this] { paintExtraSelection(); });
     connect(m_s, &EditorSession::documentChanged, this, [this] {
         for (auto& c : m_docConns) disconnect(c);
         m_docConns.clear();
@@ -186,6 +201,7 @@ void LayerPanel::rebuild() {
     }
     m_busy = false;
     syncSelection();
+    paintExtraSelection();
     refreshControls();
 }
 
@@ -222,6 +238,14 @@ void LayerPanel::syncSelection() {
     for (int i = 0; i < m_tree->topLevelItemCount() && !found; ++i) found = find(m_tree->topLevelItem(i));
     m_tree->setCurrentItem(found);
     m_busy = was;
+}
+
+// Layers selected together with the active one get a tinted background.
+void LayerPanel::paintExtraSelection() {
+    for (QTreeWidgetItemIterator it(m_tree); *it; ++it) {
+        const bool extra = m_s->extraLayers().contains(QUuid((*it)->data(0, kIdRole).toString()));
+        for (int c = 0; c < m_tree->columnCount(); ++c) (*it)->setBackground(c, extra ? QBrush(QColor(60, 90, 130, 120)) : QBrush());
+    }
 }
 
 void LayerPanel::refreshControls() {

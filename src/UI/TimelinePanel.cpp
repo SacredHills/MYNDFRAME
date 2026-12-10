@@ -44,6 +44,7 @@ TimelineView::TimelineView(EditorSession* s, AnimationActions* a, QWidget* paren
         refresh();
     });
     connect(s, &EditorSession::activeLayerChanged, this, [this] { viewport()->update(); });
+    connect(s, &EditorSession::layerSelectionChanged, this, [this] { viewport()->update(); });
     connect(s, &EditorSession::frameSelectionChanged, this, [this] { viewport()->update(); });
     connect(s, &EditorSession::keySelectionChanged, this, [this] { viewport()->update(); });
     setFocusPolicy(Qt::StrongFocus);
@@ -171,7 +172,7 @@ void TimelineView::paintEvent(QPaintEvent*) {
         const int y = kRulerH + r * kRowH - vs;
         if (y + kRowH < kRulerH || y > viewport()->height()) continue;
         const Layer* l = m_rows[r].layer;
-        const bool active = l->id == m_s->activeLayerId();
+        const bool active = l->id == m_s->activeLayerId() || m_s->extraLayers().contains(l->id);
         p.fillRect(QRect(0, y, viewport()->width(), kRowH), active ? QColor(60, 90, 130, 90) : (r % 2 ? QColor(255, 255, 255, 8) : QColor(0, 0, 0, 0)));
         // frame grid
         for (int f = firstF; f <= lastF + 1; ++f) {
@@ -286,7 +287,7 @@ void TimelineView::paintEvent(QPaintEvent*) {
         const int y = kRulerH + r * kRowH - vs;
         if (y + kRowH < kRulerH || y > viewport()->height()) continue;
         const Layer* l = m_rows[r].layer;
-        const bool active = l->id == m_s->activeLayerId();
+        const bool active = l->id == m_s->activeLayerId() || m_s->extraLayers().contains(l->id);
         if (active) p.fillRect(QRect(0, y, kNameW, kRowH), m_rows[r].prop.isEmpty() ? QColor(60, 90, 130) : QColor(60, 90, 130, 60));
         p.setPen(l->props.visible ? palette().color(QPalette::Text) : palette().color(QPalette::Disabled, QPalette::Text));
         if (!m_rows[r].prop.isEmpty()) {
@@ -437,6 +438,16 @@ void TimelineView::mousePressEvent(QMouseEvent* e) {
     }
     const int r = rowAtY(pt.y());
     setFocus();
+    if (r >= 0 && pt.x() < kNameW && m_rows[r].prop.isEmpty() && (e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier))) {
+        // Ctrl+click adds/removes a layer from the selection, Shift+click selects everything between the active layer and this one.
+        if (e->modifiers() & Qt::ShiftModifier) {
+            QVector<QUuid> order;
+            for (const Row& rw : m_rows) if (rw.prop.isEmpty()) order << rw.layer->id;
+            m_s->selectLayerRange(order, m_rows[r].layer->id);
+        } else m_s->toggleLayerSelected(m_rows[r].layer->id);
+        viewport()->update();
+        return;
+    }
     if (r >= 0) m_s->setActiveLayer(m_rows[r].layer->id);
     if (r >= 0 && pt.x() < kNameW && m_rows[r].prop.isEmpty() && std::abs(pt.x() - twirlPoint(r).x()) <= 8) {
         setExpanded(m_rows[r].layer->id, !m_expanded.contains(m_rows[r].layer->id));    // twirl

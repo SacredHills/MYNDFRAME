@@ -666,6 +666,30 @@ private slots:
         QCOMPARE(L()->tracks["transform.position"].keys[0].value.c[1], 0.0);
     }
 
+    void draggingMovesAllSelectedLayersTogether() {
+        s->setTool(ToolId::LayerTransform);
+        const QUuid second = s->addLayerAboveActive(LayerType::Vector, "Second");
+        VectorShape e = VectorShape::makeEllipse(QRectF(300, 20, 40, 40));
+        e.fill.type = Paint::Solid; e.fill.color = Qt::blue;
+        doc->setShapes(second, {e}, "e");
+        s->setActiveLayer(layerId);
+        s->toggleLayerSelected(second);                                         // Ctrl+click
+        QCOMPARE(s->selectedLayerIds().size(), 2);
+        doc->setCurrentFrame(0);
+        const int base = doc->undoStack()->index();
+        drag({130, 130}, {150, 160});                                           // move by (20, 30)
+        QCOMPARE(L()->tracks["transform.position"].base.c[0], 20.0);
+        QCOMPARE(doc->findLayer(second)->tracks["transform.position"].base.c[0], 20.0);
+        QCOMPARE(doc->findLayer(second)->tracks["transform.position"].base.c[1], 30.0);
+        QCOMPARE(doc->undoStack()->index(), base + 1);                          // one undo step
+        doc->undoStack()->undo();
+        QVERIFY(!doc->findLayer(second)->tracks.contains("transform.position"));
+        // choosing a layer normally drops the extra selection; Ctrl+click again removes one
+        s->toggleLayerSelected(second); QVERIFY(!s->isLayerSelected(second)); s->toggleLayerSelected(second);
+        s->setActiveLayer(second);
+        QVERIFY(s->extraLayers().isEmpty());
+    }
+
     void transformToolRotatesScalesAndMovesTheAnchorWithoutMovingThePicture() {
         s->setTool(ToolId::LayerTransform);
         // rotate: grab just outside the box, swing 90 degrees clockwise about the anchor (canvas centre)

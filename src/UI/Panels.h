@@ -27,8 +27,10 @@ public:
     using QTreeWidget::QTreeWidget;
 signals:
     void dropRequested(const QUuid& dragged, const QUuid& target, int indicator);
+    void modifierClicked(const QUuid& id, Qt::KeyboardModifiers m);   // Ctrl/Shift+click: add to / extend the layer selection
 protected:
     void dropEvent(QDropEvent* e) override;
+    void mousePressEvent(QMouseEvent* e) override;
 };
 
 class LayerPanel : public QWidget {
@@ -49,6 +51,7 @@ signals:
 private:
     void rebuild();
     void syncSelection();
+    void paintExtraSelection();
     void refreshControls();
     void refresh3DColumn();
     void onItemChanged(QTreeWidgetItem* it, int col);
