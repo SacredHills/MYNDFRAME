@@ -4,6 +4,7 @@
 #include <QTemporaryDir>
 
 #include "TestEnv.h"
+#include "Audio/AudioClip.h"
 #include "Core/Settings.h"
 #include "Mcp/McpServer.h"
 #include "UI/McpTools.h"
@@ -321,6 +322,123 @@ private slots:
         if (qEnvironmentVariableIsSet("MYND_DUMP")) l->raster.save(qEnvironmentVariable("MYND_DUMP"));
         settings::setMcpOutputDir(oldDir);
         w.document()->undoStack()->clear(); w.document()->markSaved();
+        w.close();
+    }
+
+    void animationHelpersBatchShapesMirrorGroupAndAudio() {
+        QTemporaryDir out;
+        const QString oldDir = settings::mcpOutputDir();
+        settings::setMcpOutputDir(out.path());
+        for (const QString& n : WorkspaceManager::presetNames()) settings::removePresetLayout(n);
+        MainWindow w;
+        CompositionSettings cs; cs.width = 400; cs.height = 200; cs.durationFrames = 60; cs.fps = {24, 1}; cs.background = Qt::white;
+        w.newDocument(cs, false);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        Server srv;
+        registerMcpTools(srv, &w);
+        Document* d = w.document();
+        auto ok = [&](const QJsonObject& r) { QVERIFY2(!r.value("isError").toBool(), qPrintable(textOf(r))); };
+        auto layerNamed = [&](const QString& n) -> Layer* { for (const auto& l : d->root()->children) if (l->props.name == n) return l.get(); return nullptr; };
+        const int base = d->undoStack()->count();
+
+        // batch: three calls, one undo step
+        const QJsonObject b = call(srv, "batch", {{"calls", QJsonArray{
+            QJsonObject{{"tool", "add_layer"}, {"arguments", QJsonObject{{"type", "vector"}, {"name", "Arm"}}}},
+            QJsonObject{{"tool", "add_shape"}, {"arguments", QJsonObject{{"layer", "Arm"}, {"shape", "path"}, {"name", "A"}, {"fill", "#ff0000"},
+                {"points", QJsonArray{QJsonArray{100, 50}, QJsonArray{140, 60}, QJsonArray{150, 100}, QJsonArray{110, 120}}}, {"curve", "smooth"}}}},
+            QJsonObject{{"tool", "add_shape"}, {"arguments", QJsonObject{{"layer", "Arm"}, {"shape", "rectangle"}, {"name", "B"}, {"x", 10}, {"y", 10}, {"width", 20}, {"height", 20}}}}}}});
+        ok(b);
+        QVERIFY(layerNamed("Arm"));
+        QCOMPARE(layerNamed("Arm")->shapes.size(), 2);
+        QVERIFY(!layerNamed("Arm")->shapes[0].nodes[1].out.isNull());               // smooth curve got handles
+        d->undoStack()->undo();
+        QCOMPARE(d->undoStack()->count(), base + 1);                                // still counted, but one undo removed all of it
+        QVERIFY(!layerNamed("Arm"));
+        d->undoStack()->redo();
+        QVERIFY(layerNamed("Arm"));
+        // a failing call rolls the whole batch back
+        const int n0 = int(d->root()->children.size());
+        QVERIFY(call(srv, "batch", {{"calls", QJsonArray{QJsonObject{{"tool", "add_layer"}, {"arguments", QJsonObject{{"type", "vector"}, {"name", "X"}}}},
+            QJsonObject{{"tool", "set_property"}, {"arguments", QJsonObject{{"layer", "nope"}, {"property", "opacity"}, {"value", 5}}}}}}}).value("isError").toBool());
+        QCOMPARE(int(d->root()->children.size()), n0);
+        QVERIFY(call(srv, "batch", {{"calls", QJsonArray{QJsonObject{{"tool", "export"}}}}}).value("isError").toBool());
+
+        // list/update/delete shape
+        const QJsonObject ls = call(srv, "list_shapes", {{"layer", "Arm"}});
+        ok(ls);
+        ok(call(srv, "update_shape", {{"layer", "Arm"}, {"shape", "B"}, {"fill", "#00ff00"}, {"move", QJsonArray{5, 7}}, {"name", "Box"}}));
+        const VectorShape& box = layerNamed("Arm")->shapes[1];
+        QCOMPARE(box.name, QString("Box"));
+        QCOMPARE(box.fill.color, QColor("#00ff00"));
+        QCOMPARE(box.nodes[0].pos, QPointF(15, 17));
+        ok(call(srv, "delete_shape", {{"layer", "Arm"}, {"shapes", QJsonArray{"Box"}}}));
+        QCOMPARE(layerNamed("Arm")->shapes.size(), 1);
+        QVERIFY(call(srv, "delete_shape", {{"layer", "Arm"}, {"shapes", QJsonArray{"ghost"}}}).value("isError").toBool());
+
+        // set_keyframes: pairs, oscillate, overshoot, hold, get_keyframes
+        ok(call(srv, "set_keyframes", {{"layer", "Arm"}, {"property", "transform.rotation"}, {"keys", QJsonArray{QJsonArray{0, 0}, QJsonArray{12, 30}}}}));
+        Layer* arm = layerNamed("Arm");
+        QCOMPARE(arm->tracks["transform.rotation"].keys.size(), 2);
+        ok(call(srv, "set_keyframes", {{"layer", "Arm"}, {"property", "transform.position"}, {"pattern", QJsonObject{{"type", "oscillate"}, {"a", QJsonArray{0, 0}}, {"b", QJsonArray{0, -20}}, {"period", 8}, {"start", 0}, {"end", 24}}}}));
+        const auto& pk = arm->tracks["transform.position"].keys;
+        QCOMPARE(pk.size(), 7);                                                     // 0,4,8,...,24
+        QCOMPARE(pk[1].value.c[1], -20.0); QCOMPARE(pk[2].value.c[1], 0.0);
+        ok(call(srv, "set_keyframes", {{"layer", "Arm"}, {"property", "opacity"}, {"pattern", QJsonObject{{"type", "overshoot"}, {"from_frame", 0}, {"to_frame", 20}, {"from", 0}, {"to", 80}, {"overshoot", 0.25}}}}));
+        const auto& ok3 = arm->tracks["opacity"].keys;
+        QCOMPARE(ok3.size(), 3);
+        QVERIFY(ok3[1].value.c[0] > 80.0);                                          // goes past the target, then settles
+        ok(call(srv, "set_keyframes", {{"layer", "Arm"}, {"property", "transform.scale"}, {"hold", true}, {"keys", QJsonArray{QJsonArray{0, QJsonArray{100, 100}}, QJsonArray{5, QJsonArray{100, 0}}}}}));
+        QVERIFY(arm->tracks["transform.scale"].keys[0].out == Interp::Hold);
+        QVERIFY(call(srv, "set_keyframes", {{"layer", "Arm"}, {"property", "opacity"}}).value("isError").toBool());
+        const QString gk = textOf(call(srv, "get_keyframes", {{"layer", "Arm"}, {"property", "transform.rotation"}}));
+        QVERIFY(gk.contains("30"));
+
+        // duplicate + mirror: shapes flipped about the canvas centre, rotation/position keys negated
+        ok(call(srv, "mirror_layer", {{"layer", "Arm"}, {"name", "Arm R"}}));
+        Layer* m = layerNamed("Arm R");
+        QVERIFY(m);
+        QCOMPARE(m->shapes[0].nodes[0].pos.x(), 300.0);                             // 100 -> 400 - 100
+        QCOMPARE(m->tracks["transform.rotation"].keys[1].value.c[0], -30.0);
+        QVERIFY(layerNamed("Arm"));
+        QCOMPARE(layerNamed("Arm")->shapes[0].nodes[0].pos.x(), 100.0);             // original untouched
+        ok(call(srv, "duplicate_layer", {{"layer", "Arm"}, {"name", "Arm copy 2"}}));
+        QVERIFY(layerNamed("Arm copy 2"));
+        ok(call(srv, "mirror_layer", {{"layer", "Arm"}, {"axis_x", 200}}));
+
+        // pivot + group (parenting)
+        ok(call(srv, "set_pivot_at_point", {{"layer", "Arm"}, {"x", 150}, {"y", 80}}));
+        const PropValue anc = arm->tracks["transform.anchor"].base;
+        QCOMPARE(anc.c[0], 150.0 - 200.0); QCOMPARE(anc.c[1], 80.0 - 100.0);
+        ok(call(srv, "group_layers", {{"layers", QJsonArray{"Arm", "Arm R"}}, {"name", "Both"}}));
+        Layer* g = layerNamed("Both");
+        QVERIFY(g && g->isGroup());
+        QCOMPARE(int(g->children.size()), 2);
+
+        // contact sheet
+        const QJsonObject cs2 = call(srv, "render_frames", {{"first_frame", 0}, {"last_frame", 59}, {"count", 6}, {"columns", 3}, {"cell_width", 120}});
+        ok(cs2);
+        bool image = false; for (const QJsonValue& v : cs2.value("content").toArray()) image |= v.toObject().value("type") == "image";
+        QVERIFY(image);
+        QVERIFY(call(srv, "render_frames", {{"frames", QJsonArray{}}}).value("isError").toBool());
+
+        // audio
+        std::vector<float> pcm(48000 * 2, 0.f);
+        for (size_t i = 0; i < pcm.size(); i += 2) pcm[i] = pcm[i + 1] = 0.3f * std::sin(float(i) * 0.05f);
+        QFile wf(QDir(out.path()).filePath("beep.wav"));
+        QVERIFY(wf.open(QIODevice::WriteOnly)); wf.write(encodeWav(pcm)); wf.close();
+        const QJsonObject au = call(srv, "add_audio", {{"file", "beep.wav"}, {"start_frame", 6}});
+        ok(au);
+        Layer* al = nullptr;
+        std::function<void(const Layer&)> find = [&](const Layer& p) { for (const auto& l : p.children) { if (l->type == LayerType::Audio) al = l.get(); find(*l); } };
+        find(*d->root());
+        QVERIFY(al);
+        QCOMPARE(al->audioParams.startFrame, 6);
+        QVERIFY(call(srv, "add_audio", {{"file", "missing.wav"}}).value("isError").toBool());
+        QVERIFY(call(srv, "add_audio", {{"file", "../x.wav"}}).value("isError").toBool());
+
+        settings::setMcpOutputDir(oldDir);
+        d->undoStack()->clear(); d->markSaved();
         w.close();
     }
 };

@@ -13,6 +13,11 @@
 #include <random>
 #include <functional>
 
+#include <QSet>
+#include <QTransform>
+#include <map>
+
+#include "Audio/AudioClip.h"
 #include "Core/Exporter.h"
 #include "Core/Settings.h"
 #include "Core/SvgExport.h"
@@ -133,11 +138,69 @@ QImage renderFrame(Document& d, int frame, int maxWidth) {
     return img;
 }
 
+
+// Catmull-Rom style handles so a point list becomes a smooth Bezier path. tension 0 = straight, 1 = standard.
+void smoothNodes(QVector<PathNode>& nodes, bool closed, double tension) {
+    const int n = nodes.size();
+    if (n < 3 || tension <= 0) return;
+    for (int i = 0; i < n; ++i) {
+        const bool first = i == 0, last = i == n - 1;
+        if (!closed && (first || last)) {
+            // open ends: a handle toward the neighbour only
+            const QPointF nb = first ? nodes[1].pos : nodes[n - 2].pos;
+            const QPointF h = (nb - nodes[i].pos) * (tension / 3.0) * 0.5;
+            if (first) nodes[i].out = h; else nodes[i].in = h;
+            continue;
+        }
+        const QPointF prev = nodes[(i + n - 1) % n].pos, next = nodes[(i + 1) % n].pos;
+        const QPointF t = (next - prev) * 0.5 * tension / 3.0;
+        nodes[i].out = t; nodes[i].in = -t; nodes[i].smooth = true;
+    }
+}
+
+QString firstText(const ToolResult& r) { for (const QJsonValue& v : r.content) if (v.toObject().value("type").toString() == "text") return v.toObject().value("text").toString(); return {}; }
+
+bool readValue(const PropertyDef& d, const QJsonValue& v, PropValue* out, QString* err) {
+    const QJsonArray arr = v.isArray() ? v.toArray() : QJsonArray{v};
+    if (arr.size() != d.componentNames.size()) { *err = QString("%1 needs %2 number(s).").arg(d.id).arg(d.componentNames.size()); return false; }
+    PropValue pv;
+    for (int i = 0; i < arr.size() && i < 4; ++i) {
+        if (!arr[i].isDouble()) { *err = "values must be numbers."; return false; }
+        const double lo = d.minV.c[i], hi = d.maxV.c[i];
+        pv.c[i] = (hi > lo) ? qBound(lo, arr[i].toDouble(), hi) : arr[i].toDouble();
+    }
+    *out = pv;
+    return true;
+}
+PropValue mixValue(const PropValue& a, const PropValue& b, double t) {
+    PropValue r; for (int i = 0; i < 4; ++i) r.c[i] = a.c[i] + (b.c[i] - a.c[i]) * t; return r;
+}
+QJsonArray valueJson(const PropertyDef& d, const PropValue& v) { QJsonArray a; for (int i = 0; i < d.componentNames.size() && i < 4; ++i) a.append(v.c[i]); return a; }
+
+bool parseEasing(const QString& s, EasePreset* out) {
+    const QString e = s.toLower();
+    if (e == "linear") *out = EasePreset::Linear; else if (e == "hold") *out = EasePreset::Hold;
+    else if (e == "ease_in" || e == "in") *out = EasePreset::EaseIn; else if (e == "ease_out" || e == "out") *out = EasePreset::EaseOut;
+    else if (e == "ease_in_out" || e == "inout" || e == "ease") *out = EasePreset::EaseInOut; else return false;
+    return true;
+}
+
+// A shape given by id, or by its index in list_shapes.
+int findShapeIndex(const Layer& l, const QJsonValue& ref) {
+    if (ref.isDouble()) { const int i = ref.toInt(); return i >= 0 && i < l.shapes.size() ? i : -1; }
+    const QString s = ref.toString().trimmed();
+    const QUuid id(s);
+    for (int i = 0; i < l.shapes.size(); ++i) if (!id.isNull() ? l.shapes[i].id == id : l.shapes[i].name == s) return i;
+    bool ok = false; const int i = s.toInt(&ok);
+    return ok && i >= 0 && i < l.shapes.size() ? i : -1;
+}
 }  // namespace
 
 void registerMcpTools(mcp::Server& server, MainWindow* win) {
     auto C = std::make_shared<Ctx>(Ctx{win});
+    auto fns = std::make_shared<std::map<QString, std::function<ToolResult(const QJsonObject&)>>>();
     auto add = [&](const QString& name, const QString& desc, const QJsonObject& sch, bool ro, std::function<ToolResult(const QJsonObject&)> fn) {
+        (*fns)[name] = fn;
         server.addTool({name, desc, sch, ro, std::move(fn)});
     };
 
@@ -506,6 +569,8 @@ void registerMcpTools(mcp::Server& server, MainWindow* win) {
         {"points", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "number"}}}}},
                     {"description", "For shape=path: [[x,y], [x,y], ...] joined by straight lines"}}},
         {"closed", boolean("Close the path (fills it). Default true for path with 3+ points.")},
+        {"curve", oneOf({"straight", "smooth"}, "For shape=path: 'smooth' turns the points into a smooth curve through every point (Catmull-Rom); default 'straight'.")},
+        {"tension", num("For curve=smooth: 0 (straight) to 1 (default) or more for rounder curves")},
         {"fill", str(QString("Fill color, or 'none'. ") + kColorDoc)},
         {"gradient", QJsonObject{{"type", "object"}, {"description", "Linear gradient fill: {from:[x,y], to:[x,y], stops:[{offset:0..1, color}, ...]}"}}},
         {"stroke", str(QString("Outline color, or 'none'. ") + kColorDoc)}, {"stroke_width", num("Outline width in px (default 2)")},
@@ -532,6 +597,7 @@ void registerMcpTools(mcp::Server& server, MainWindow* win) {
                 sh.nodes.append(node);
             }
             sh.closed = a.contains("closed") ? a.value("closed").toBool() : pts.size() >= 3;
+            if (a.value("curve").toString() == "smooth") smoothNodes(sh.nodes, sh.closed, qBound(0.0, a.value("tension").toDouble(1.0), 3.0));
         } else return ToolResult::error("shape must be rectangle, ellipse, line, polygon or path.");
         if (kind == "rectangle" || kind == "ellipse") { if (n("width", 100) <= 0 || n("height", 100) <= 0) return ToolResult::error("width and height must be positive."); }
         if (a.contains("name")) sh.name = a.value("name").toString();
@@ -702,6 +768,372 @@ void registerMcpTools(mcp::Server& server, MainWindow* win) {
         if (path.isEmpty()) return ToolResult::error(err);
         return C->win->saveFile(path, &err) ? ToolResult::text("Saved " + path) : ToolResult::error(err);
     });
+
+
+    // ---------------------------------------------------------------- keyframes
+    add("get_keyframes", "Lists the keyframes of a layer: for every animated property the frame, value and interpolation of each key. Use it to check or reuse an animation.",
+        schema({{"layer", str("Layer id or name (default: the active layer)")}, {"property", str("Only this property id (default: all animated ones)")}}), true, [C](const QJsonObject& a) {
+            QString err; Layer* l = C->layer(a, "layer", &err);
+            if (!l) return ToolResult::error(err);
+            QJsonObject props;
+            for (auto it = l->tracks.begin(); it != l->tracks.end(); ++it) {
+                if (it->keys.isEmpty() || (a.contains("property") && it.key() != a.value("property").toString())) continue;
+                const PropertyDef* d = findPropertyDef(it.key());
+                if (!d) continue;
+                QJsonArray keys;
+                for (const Keyframe& k : it->keys)
+                    keys.append(QJsonObject{{"frame", k.frame}, {"value", valueJson(*d, k.value)}, {"in", interpKey(k.in)}, {"out", interpKey(k.out)}});
+                props[it.key()] = keys;
+            }
+            return json({{"layer", l->props.name}, {"keyframes", props}});
+        });
+
+    add("set_keyframes", "Creates many keyframes on one property in one call (one undo step). Give 'keys' (explicit [frame, value] pairs) and/or a 'pattern' that generates them. "
+                         "Values are like set_property: a number, or [x,y] for two-component properties. Patterns: "
+                         "{type:'oscillate', a, b, period (frames per full cycle), start, end}: alternates a and b (wiggle, flap, bob, blink); "
+                         "{type:'ramp', from_frame, to_frame, from, to, easing}: one move; "
+                         "{type:'overshoot', from_frame, to_frame, from, to, overshoot (fraction of the distance, default 0.15)}: goes past the target and settles back (bouncy pop). "
+                         "easing is linear, hold, ease_in, ease_out or ease_in_out. Set hold=true to make every key a hard cut (value holds until the next key).",
+        schema({{"layer", str("Layer id or name (default: the active layer)")}, {"property", str("Property id, e.g. transform.rotation")},
+                {"keys", QJsonObject{{"type", "array"}, {"description", "[[frame, value], ...] e.g. [[0,0],[12,30]] or for position [[0,[0,0]],[12,[100,0]]]"}, {"items", QJsonObject{{"type", "array"}}}}},
+                {"pattern", QJsonObject{{"type", "object"}, {"description", "Generator, see the tool description"}}},
+                {"easing", oneOf({"linear", "hold", "ease_in", "ease_out", "ease_in_out"}, "Interpolation applied to every key created")},
+                {"hold", boolean("Every key holds its value until the next key (hard cuts)")}}, {"property"}),
+        false, [C](const QJsonObject& a) {
+            QString err; Layer* l = C->layer(a, "layer", &err);
+            if (!l) return ToolResult::error(err);
+            if (l->props.locked) return ToolResult::error("The layer is locked.");
+            const PropertyDef* d = findPropertyDef(a.value("property").toString());
+            if (!d) return ToolResult::error("Unknown property. Call list_properties.");
+            const int dur = C->doc()->durationFrames();
+            QVector<QPair<int, PropValue>> keys;
+            for (const QJsonValue& kv : a.value("keys").toArray()) {
+                const QJsonArray e = kv.toArray();
+                if (e.size() < 2 || !e[0].isDouble()) return ToolResult::error("Each key must be [frame, value] (value: number or [x,y]).");
+                PropValue pv; QString verr;
+                QJsonArray rest; for (int q = 1; q < e.size(); ++q) rest.append(e[q]);
+                const QJsonValue val = (e.size() == 2) ? e[1] : QJsonValue(rest);
+                if (!readValue(*d, val, &pv, &verr)) return ToolResult::error(verr);
+                keys.append({e[0].toInt(), pv});
+            }
+            if (a.contains("pattern")) {
+                const QJsonObject pt = a.value("pattern").toObject();
+                const QString type = pt.value("type").toString();
+                PropValue va, vb; QString verr;
+                if (type == "oscillate") {
+                    if (!readValue(*d, pt.value("a"), &va, &verr) || !readValue(*d, pt.value("b"), &vb, &verr)) return ToolResult::error("oscillate needs a and b. " + verr);
+                    const double period = pt.value("period").toDouble(12);
+                    const int start = pt.value("start").toInt(0), end = pt.value("end").toInt(dur - 1);
+                    if (period < 2) return ToolResult::error("period must be at least 2 frames.");
+                    if (end <= start) return ToolResult::error("end must be after start.");
+                    if (double(end - start) / (period / 2) > 5000) return ToolResult::error("That would create more than 5000 keys.");
+                    for (int k = 0;; ++k) {
+                        const int f = start + int(std::lround(k * period / 2.0));
+                        if (f > end) break;
+                        keys.append({f, k % 2 == 0 ? va : vb});
+                    }
+                } else if (type == "ramp" || type == "overshoot") {
+                    if (!readValue(*d, pt.value("from"), &va, &verr) || !readValue(*d, pt.value("to"), &vb, &verr)) return ToolResult::error(type + " needs from and to. " + verr);
+                    const int f0 = pt.value("from_frame").toInt(0), f1 = pt.value("to_frame").toInt(f0 + 12);
+                    if (f1 <= f0) return ToolResult::error("to_frame must be after from_frame.");
+                    keys.append({f0, va});
+                    if (type == "overshoot") {
+                        const double over = pt.value("overshoot").toDouble(0.15);
+                        const int fp = f0 + qMax(1, int(std::lround((f1 - f0) * 0.7)));
+                        if (fp < f1) keys.append({fp, mixValue(va, vb, 1.0 + over)}); 
+                        // clampValue is applied again when the key is stored
+                    }
+                    keys.append({f1, vb});
+                } else return ToolResult::error("pattern.type must be oscillate, ramp or overshoot.");
+            }
+            if (keys.isEmpty()) return ToolResult::error("Give 'keys' or a 'pattern'.");
+            if (keys.size() > 20000) return ToolResult::error("Too many keys (max 20000).");
+            EasePreset ease = EasePreset::Linear; bool useEase = false;
+            if (a.contains("easing")) { if (!parseEasing(a.value("easing").toString(), &ease)) return ToolResult::error("easing must be linear, hold, ease_in, ease_out or ease_in_out."); useEase = true; }
+            if (a.value("hold").toBool()) { ease = EasePreset::Hold; useEase = true; }
+            PropertyTracks t = l->tracks;
+            PropertyTrack& tr = t[d->id];
+            for (const auto& k : keys) {
+                if (k.first < 0) return ToolResult::error("Frames start at 0.");
+                PropValue v = k.second;
+                for (int i = 0; i < d->componentNames.size() && i < 4; ++i) { const double lo = d->minV.c[i], hi = d->maxV.c[i]; if (hi > lo) v.c[i] = qBound(lo, v.c[i], hi); }
+                tr.setKey(*d, k.first, v);
+            }
+            if (useEase) for (const auto& k : keys) tr.applyEase(k.first, ease, ease == EasePreset::Hold ? false : true, true);
+            C->doc()->editTracks(l->id, t, QObject::tr("Set Keyframes"));
+            return ToolResult::text(QString("%1 keyframe(s) on %2 / %3.").arg(keys.size()).arg(l->props.name, d->id));
+        });
+
+    // ---------------------------------------------------------------- shapes
+    add("list_shapes", "Lists the shapes of a vector layer with index, id, name, bounds, fill and stroke, so they can be changed with update_shape or removed with delete_shape.",
+        schema({{"layer", str("Vector layer id or name (default: the active layer)")}}), true, [C](const QJsonObject& a) {
+            QString err; Layer* l = C->layer(a, "layer", &err);
+            if (!l) return ToolResult::error(err);
+            if (l->type != LayerType::Vector) return ToolResult::error("That layer is not a vector layer.");
+            QJsonArray arr;
+            for (int i = 0; i < l->shapes.size(); ++i) {
+                const VectorShape& sh = l->shapes[i];
+                const QRectF b = sh.bounds();
+                arr.append(QJsonObject{{"index", i}, {"id", sh.id.toString(QUuid::WithoutBraces)}, {"name", sh.name}, {"closed", sh.closed}, {"nodes", sh.nodes.size()},
+                                       {"bounds", QJsonArray{b.x(), b.y(), b.width(), b.height()}},
+                                       {"fill", sh.fill.type == Paint::None ? QString("none") : sh.fill.type == Paint::Solid ? hex(sh.fill.color) : QString("gradient")},
+                                       {"stroke", sh.stroke.enabled ? hex(sh.stroke.color) : QString("none")}, {"stroke_width", sh.stroke.width}});
+            }
+            return json({{"layer", l->props.name}, {"shapes", arr}});
+        });
+
+    add("update_shape", "Changes one existing shape of a vector layer without redrawing the layer: rename, recolor, move, scale, rotate or replace its points. One undo step.",
+        schema({{"layer", str("Vector layer id or name (default: the active layer)")}, {"shape", str("Shape id, name or index from list_shapes")},
+                {"name", str("New name")}, {"fill", str(QString("Fill color or 'none'. ") + kColorDoc)}, {"stroke", str("Outline color or 'none'")}, {"stroke_width", num("")},
+                {"move", QJsonObject{{"type", "array"}, {"description", "[dx, dy] in px"}, {"items", QJsonObject{{"type", "number"}}}}},
+                {"scale", QJsonObject{{"type", "array"}, {"description", "[sx, sy] factors about the shape's center (1 = unchanged)"}, {"items", QJsonObject{{"type", "number"}}}}},
+                {"rotate", num("Degrees about the shape's center (clockwise)")},
+                {"points", QJsonObject{{"type", "array"}, {"description", "Replace the shape with this point list [[x,y],...]"}, {"items", QJsonObject{{"type", "array"}}}}},
+                {"curve", oneOf({"straight", "smooth"}, "With points: smooth curve through them")}, {"closed", boolean("With points: close the path")}}, {"shape"}),
+        false, [C](const QJsonObject& a) {
+            QString err; Layer* l = C->layer(a, "layer", &err);
+            if (!l) return ToolResult::error(err);
+            if (l->type != LayerType::Vector) return ToolResult::error("That layer is not a vector layer.");
+            if (l->props.locked) return ToolResult::error("The layer is locked.");
+            const int i = findShapeIndex(*l, a.value("shape"));
+            if (i < 0) return ToolResult::error("No such shape. Call list_shapes.");
+            ShapeList list = l->shapes;
+            VectorShape& sh = list[i];
+            if (a.contains("name")) sh.name = a.value("name").toString();
+            if (a.contains("fill")) {
+                if (a.value("fill").toString().toLower() == "none") sh.fill.type = Paint::None;
+                else { QColor c; if (!parseColor(a.value("fill"), &c)) return ToolResult::error("Unknown fill color."); sh.fill.type = Paint::Solid; sh.fill.color = c; }
+            }
+            if (a.contains("stroke")) {
+                if (a.value("stroke").toString().toLower() == "none") sh.stroke.enabled = false;
+                else { QColor c; if (!parseColor(a.value("stroke"), &c)) return ToolResult::error("Unknown stroke color."); sh.stroke.enabled = true; sh.stroke.color = c; }
+            }
+            if (a.contains("stroke_width")) { sh.stroke.width = qBound(0.0, a.value("stroke_width").toDouble(), 500.0); sh.stroke.enabled = sh.stroke.width > 0; }
+            if (a.contains("points")) {
+                QVector<PathNode> nodes;
+                for (const QJsonValue& v : a.value("points").toArray()) {
+                    const QJsonArray p = v.toArray();
+                    if (p.size() != 2) return ToolResult::error("Each point must be [x, y].");
+                    PathNode n; n.pos = {p[0].toDouble(), p[1].toDouble()}; nodes.append(n);
+                }
+                if (nodes.size() < 2) return ToolResult::error("A path needs at least 2 points.");
+                sh.nodes = nodes;
+                sh.closed = a.contains("closed") ? a.value("closed").toBool() : nodes.size() >= 3;
+                if (a.value("curve").toString() == "smooth") smoothNodes(sh.nodes, sh.closed, 1.0);
+            }
+            const QRectF b = sh.bounds();
+            QTransform t;
+            bool xf = false;
+            const QJsonArray sc = a.value("scale").toArray();
+            if (sc.size() == 2 || a.contains("rotate")) {
+                t.translate(b.center().x(), b.center().y());
+                if (a.contains("rotate")) t.rotate(a.value("rotate").toDouble());
+                if (sc.size() == 2) t.scale(sc[0].toDouble(1), sc[1].toDouble(1));
+                t.translate(-b.center().x(), -b.center().y());
+                xf = true;
+            }
+            if (xf) sh.transform(t);
+            const QJsonArray mv = a.value("move").toArray();
+            if (mv.size() == 2) sh.translate({mv[0].toDouble(), mv[1].toDouble()});
+            if (list == l->shapes) return ToolResult::error("Nothing changed.");
+            C->doc()->setShapes(l->id, list, QObject::tr("Edit %1").arg(sh.name));
+            return ToolResult::text("Shape updated.");
+        });
+
+    add("delete_shape", "Removes shapes from a vector layer (one undo step).", schema({{"layer", str("Vector layer id or name (default: the active layer)")},
+        {"shapes", QJsonObject{{"type", "array"}, {"description", "Shape ids, names or indices from list_shapes"}, {"items", QJsonObject{}}}}}, {"shapes"}), false, [C](const QJsonObject& a) {
+            QString err; Layer* l = C->layer(a, "layer", &err);
+            if (!l) return ToolResult::error(err);
+            if (l->type != LayerType::Vector) return ToolResult::error("That layer is not a vector layer.");
+            if (l->props.locked) return ToolResult::error("The layer is locked.");
+            QSet<int> kill;
+            for (const QJsonValue& v : a.value("shapes").toArray()) { const int i = findShapeIndex(*l, v); if (i < 0) return ToolResult::error("No such shape. Call list_shapes."); kill.insert(i); }
+            if (kill.isEmpty()) return ToolResult::error("shapes is empty.");
+            ShapeList list;
+            for (int i = 0; i < l->shapes.size(); ++i) if (!kill.contains(i)) list.append(l->shapes[i]);
+            C->doc()->setShapes(l->id, list, QObject::tr("Delete Shapes"));
+            return ToolResult::text(QString("Deleted %1 shape(s).").arg(kill.size()));
+        });
+
+    // ---------------------------------------------------------------- layers
+    add("duplicate_layer", "Duplicates a layer (shapes, keyframes and all) right above it.", schema({{"layer", str("Layer id or name (default: the active layer)")}, {"name", str("Name of the copy")}}), false, [C](const QJsonObject& a) {
+        QString err; Layer* l = C->layer(a, "layer", &err);
+        if (!l) return ToolResult::error(err);
+        const QUuid id = C->doc()->duplicateLayer(l->id);
+        if (id.isNull()) return ToolResult::error("Could not duplicate that layer.");
+        if (a.contains("name") && !a.value("name").toString().isEmpty()) { Layer* c = C->doc()->findLayer(id); LayerProps p = c->props; p.name = a.value("name").toString(); C->doc()->setLayerProps(id, p); }
+        return json({{"id", id.toString(QUuid::WithoutBraces)}, {"name", C->doc()->findLayer(id)->props.name}});
+    });
+
+    add("mirror_layer", "Duplicates a VECTOR layer as its left/right mirror image (shapes flipped, and its position, anchor and rotation keyframes mirrored too, so a right arm becomes a matching left arm). "
+                        "Set in_place=true to flip the layer itself instead of making a copy.",
+        schema({{"layer", str("Vector layer id or name (default: the active layer)")}, {"axis_x", num("Canvas x of the mirror line in px (default: the canvas center)")},
+                {"name", str("Name of the mirrored layer")}, {"in_place", boolean("Flip the layer itself")}}), false, [C](const QJsonObject& a) {
+            QString err; Layer* l = C->layer(a, "layer", &err);
+            if (!l) return ToolResult::error(err);
+            if (l->type != LayerType::Vector) return ToolResult::error("mirror_layer works on vector layers. For other layers set transform.scale to [-100, 100] with the anchor on the mirror line.");
+            Document* d = C->doc();
+            const double cx = d->comp().width / 2.0;
+            const double axis = a.contains("axis_x") ? a.value("axis_x").toDouble() : cx;
+            const bool inPlace = a.value("in_place").toBool();
+            d->undoStack()->beginMacro(QObject::tr("Mirror Layer"));
+            QUuid id = l->id;
+            if (!inPlace) {
+                id = d->duplicateLayer(l->id);
+                if (id.isNull()) { d->undoStack()->endMacro(); return ToolResult::error("Could not duplicate that layer."); }
+            }
+            Layer* m = d->findLayer(id);
+            QTransform t; t.translate(axis, 0); t.scale(-1, 1); t.translate(-axis, 0);
+            ShapeList list = m->shapes;
+            for (VectorShape& sh : list) sh.transform(t);
+            d->setShapes(id, list, QObject::tr("Mirror Shapes"));
+            PropertyTracks tr = m->tracks;
+            auto flipTrack = [&](const char* pid, const std::function<void(PropValue&)>& f) {
+                if (!tr.contains(pid)) return;
+                PropertyTrack& pt = tr[pid];
+                f(pt.base);
+                for (Keyframe& k : pt.keys) {
+                    f(k.value);
+                    k.spatialIn.setX(-k.spatialIn.x()); k.spatialOut.setX(-k.spatialOut.x());
+                }
+            };
+            flipTrack("transform.position", [](PropValue& v) { v.c[0] = -v.c[0]; });
+            flipTrack("transform.anchor", [&](PropValue& v) { v.c[0] = 2 * (axis - cx) - v.c[0]; });
+            flipTrack("transform.rotation", [](PropValue& v) { v.c[0] = -v.c[0]; });
+            d->editTracks(id, tr, QObject::tr("Mirror Keyframes"));
+            if (!inPlace) {
+                LayerProps p = d->findLayer(id)->props;
+                p.name = a.value("name").toString().isEmpty() ? l->props.name + " mirrored" : a.value("name").toString();
+                d->setLayerProps(id, p);
+            }
+            d->undoStack()->endMacro();
+            return json({{"id", id.toString(QUuid::WithoutBraces)}, {"name", d->findLayer(id)->props.name}});
+        });
+
+    add("group_layers", "Puts layers into a new group, the way to parent them: moving, rotating or scaling the group (or keyframing its transform) carries every layer inside with it. "
+                        "Example: group the hammer with the hand so one rotation swings both. Use set_pivot_at_point on the group to choose the point it turns around.",
+        schema({{"layers", QJsonObject{{"type", "array"}, {"description", "Layer ids or names (at least 1)"}, {"items", QJsonObject{{"type", "string"}}}}}, {"name", str("Group name")}}, {"layers"}), false, [C](const QJsonObject& a) {
+            Document* d = C->doc();
+            if (!d) return noProject();
+            QVector<QUuid> ids;
+            for (const QJsonValue& v : a.value("layers").toArray()) {
+                QString err; Layer* l = C->layer(QJsonObject{{"layer", v.toString()}}, "layer", &err);
+                if (!l) return ToolResult::error(err);
+                if (l->props.locked) return ToolResult::error(QString("Layer '%1' is locked.").arg(l->props.name));
+                ids.append(l->id);
+            }
+            if (ids.isEmpty()) return ToolResult::error("layers is empty.");
+            d->undoStack()->beginMacro(QObject::tr("Group Layers"));
+            const QUuid gid = d->groupLayer(ids[0]);
+            if (gid.isNull()) { d->undoStack()->endMacro(); return ToolResult::error("Could not group."); }
+            for (int i = 1; i < ids.size(); ++i) d->moveLayer(ids[i], gid, int(d->findLayer(gid)->children.size()));
+            if (a.contains("name") && !a.value("name").toString().isEmpty()) { LayerProps p = d->findLayer(gid)->props; p.name = a.value("name").toString(); d->setLayerProps(gid, p); }
+            d->undoStack()->endMacro();
+            return json({{"id", gid.toString(QUuid::WithoutBraces)}, {"name", d->findLayer(gid)->props.name}});
+        });
+
+    add("set_pivot_at_point", "Sets the point a layer rotates and scales around to a canvas pixel position (shoulder, hinge, head base), without moving the layer's content. "
+                              "Use it before keyframing rotation. Do it while the layer's position is at its start value.",
+        schema({{"layer", str("Layer id or name (default: the active layer)")}, {"x", num("Canvas x in px")}, {"y", num("Canvas y in px")}}, {"x", "y"}), false, [C](const QJsonObject& a) {
+            QString err; Layer* l = C->layer(a, "layer", &err);
+            if (!l) return ToolResult::error(err);
+            Document* d = C->doc();
+            const int frame = d->currentFrame();
+            d->setCurrentFrame(0);
+            const bool prev = C->s()->autoKey();
+            if (prev) C->s()->setAutoKey(false);
+            const bool ok = C->s()->setProperties(l->id, {{"transform.anchor", PropValue::of(a.value("x").toDouble() - d->comp().width / 2.0, a.value("y").toDouble() - d->comp().height / 2.0)}});
+            if (prev) C->s()->setAutoKey(true);
+            d->setCurrentFrame(frame);
+            return ok ? ToolResult::text("Pivot set.") : ToolResult::error("Nothing changed (already there, or the layer is locked).");
+        });
+
+    // ---------------------------------------------------------------- rendering, audio, batch
+    add("render_frames", "Renders several frames into one contact-sheet image (each labeled with its frame number) to check motion in a single look. Give 'frames', or first/last/count for evenly spaced ones.",
+        schema({{"frames", QJsonObject{{"type", "array"}, {"description", "Frame numbers, at most 24"}, {"items", QJsonObject{{"type", "integer"}}}}},
+                {"first_frame", integer("")}, {"last_frame", integer("")}, {"count", integer("Number of evenly spaced frames from first to last (default 8)")},
+                {"columns", integer("Columns of the sheet (default 4)")}, {"cell_width", integer("Width of one frame in px (default 360)")}}), true, [C](const QJsonObject& a) {
+            Document* d = C->doc();
+            if (!d) return noProject();
+            const int last = d->durationFrames() - 1;
+            QVector<int> fr;
+            if (a.contains("frames")) { for (const QJsonValue& v : a.value("frames").toArray()) fr.append(qBound(0, v.toInt(), last)); }
+            else {
+                const int f0 = qBound(0, a.value("first_frame").toInt(0), last), f1 = qBound(f0, a.value("last_frame").toInt(last), last);
+                const int n = qBound(1, a.value("count").toInt(8), 24);
+                for (int i = 0; i < n; ++i) fr.append(n == 1 ? f0 : f0 + int(std::lround(double(f1 - f0) * i / (n - 1))));
+            }
+            if (fr.isEmpty() || fr.size() > 24) return ToolResult::error("Give 1 to 24 frames.");
+            const int cols = qBound(1, a.value("columns").toInt(4), 8), cw = qBound(80, a.value("cell_width").toInt(360), 960);
+            const int ch = qMax(1, int(std::lround(double(cw) * d->comp().height / d->comp().width)));
+            const int rows = (fr.size() + cols - 1) / cols;
+            QImage sheet(cols * cw, rows * ch, QImage::Format_ARGB32_Premultiplied);
+            sheet.fill(QColor(40, 40, 40));
+            QPainter p(&sheet);
+            for (int i = 0; i < fr.size(); ++i) {
+                const QImage im = renderFrame(*d, fr[i], cw);
+                const QPoint o((i % cols) * cw, (i / cols) * ch);
+                p.drawImage(o, im);
+                p.setPen(Qt::NoPen); p.setBrush(QColor(0, 0, 0, 170));
+                p.drawRect(QRect(o, QSize(54, 18)));
+                p.setPen(Qt::white); p.drawText(QRect(o, QSize(54, 18)), Qt::AlignCenter, QString::number(fr[i]));
+            }
+            p.end();
+            ToolResult r;
+            r.addImage(sheet);
+            QStringList l; for (int f : fr) l << QString::number(f);
+            r.addText("Frames: " + l.join(", "));
+            return r;
+        });
+
+    add("add_audio", "Puts an audio file (WAV always; MP3/OGG/FLAC when the build can decode them) on a new audio layer so it plays with the animation and is included in video exports. "
+                     "The file must be inside the MyndFrame AI output folder (give just its file name).",
+        schema({{"file", str("File name inside the AI output folder")}, {"start_frame", integer("Frame where the sound starts (default 0)")}}, {"file"}), false, [C](const QJsonObject& a) {
+            Document* d = C->doc();
+            if (!d) return noProject();
+            QString perr;
+            const QString path = mcpSafeOutputPath(settings::mcpOutputDir(), a.value("file").toString(), &perr);
+            if (path.isEmpty()) return ToolResult::error(perr);
+            if (!QFileInfo::exists(path)) return ToolResult::error("No such file in the AI output folder: " + a.value("file").toString());
+            QString derr;
+            AudioClipPtr clip = decodeAudioFile(path, &derr);
+            if (!clip) return ToolResult::error("Cannot read that audio: " + derr);
+            const QUuid id = C->s()->addAudioLayerAboveActive(clip, qMax(0, a.value("start_frame").toInt(0)));
+            if (id.isNull()) return ToolResult::error("Could not add the audio layer.");
+            return json({{"id", id.toString(QUuid::WithoutBraces)}, {"seconds", clip->duration()}});
+        });
+
+    add("batch", "Runs several tool calls in order as ONE undo step; if any call fails, everything done so far in the batch is undone and the error says which call failed. "
+                 "Use it to build a whole character or scene in one go. Not allowed inside a batch: batch, new_project, undo, redo, render_frame, render_frames, export, save_project.",
+        schema({{"calls", QJsonObject{{"type", "array"}, {"description", "[{tool:'add_shape', arguments:{...}}, ...] (at most 500)"}, {"items", QJsonObject{{"type", "object"}}}}}}, {"calls"}), false, [C, fns](const QJsonObject& a) {
+            Document* d = C->doc();
+            if (!d) return noProject();
+            const QJsonArray calls = a.value("calls").toArray();
+            if (calls.isEmpty()) return ToolResult::error("calls is empty.");
+            if (calls.size() > 500) return ToolResult::error("At most 500 calls per batch.");
+            static const QSet<QString> banned = {"batch", "new_project", "undo", "redo", "render_frame", "render_frames", "export", "save_project"};
+            for (int i = 0; i < calls.size(); ++i) {
+                const QString t = calls[i].toObject().value("tool").toString();
+                if (!fns->count(t)) return ToolResult::error(QString("call %1: unknown tool '%2'.").arg(i).arg(t));
+                if (banned.contains(t)) return ToolResult::error(QString("call %1: '%2' cannot be used inside a batch.").arg(i).arg(t));
+            }
+            QUndoStack* us = d->undoStack();
+            const int before = us->index();
+            us->beginMacro(QObject::tr("AI Batch"));
+            QJsonArray results;
+            for (int i = 0; i < calls.size(); ++i) {
+                const QJsonObject c = calls[i].toObject();
+                const ToolResult r = (*fns)[c.value("tool").toString()](c.value("arguments").toObject());
+                if (r.isError) {
+                    us->endMacro();
+                    while (us->index() > before && us->canUndo()) us->undo();
+                    return ToolResult::error(QString("Batch stopped at call %1 (%2): %3 Nothing was changed.").arg(i).arg(c.value("tool").toString(), firstText(r)));
+                }
+                results.append(firstText(r));
+            }
+            us->endMacro();
+            return json({{"calls", calls.size()}, {"results", results}});
+        });
 
     auto stepTool = [&](const QString& name, bool undo) {
         add(name, undo ? "Undoes the last change(s) in the project." : "Redoes change(s) that were undone.", schema({{"steps", integer("How many (default 1)")}}), false, [C, undo](const QJsonObject& a) {
